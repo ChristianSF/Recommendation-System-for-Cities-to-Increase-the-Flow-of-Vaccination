@@ -1411,3 +1411,122 @@ def create_ipv_rank_uncertainty_chart(sens_mun: pd.DataFrame, top_n: int = 20, t
         legend=dict(orientation="h", y=-0.12),
     )
     return fig
+
+
+def create_mclp_folium_map(
+    sites_df: pd.DataFrame,
+    ubs_df: pd.DataFrame,
+    districts_gdf,
+    radius_m: float,
+    uncovered_df: pd.DataFrame | None = None,
+    scenario: str = "novas_salas",
+) -> folium.Map:
+    """Mapa dos locais escolhidos pelo MCLP com raio de cobertura, UBS atuais e setores descobertos."""
+    # Centro e zoom fixos: fit_bounds falha quando o mapa é desenhado dentro de uma aba (st.tabs) oculta
+    minx, miny, maxx, maxy = districts_gdf.to_crs("EPSG:4326").total_bounds
+    fmap = folium.Map(
+        location=[(miny + maxy) / 2 + 0.06, (minx + maxx) / 2],  # leve deslocamento ao norte: área urbana densa
+        zoom_start=11,
+        tiles="OpenStreetMap",
+        control_scale=True,
+        scrollWheelZoom=False,  # rolar a página não deve dar zoom no mapa
+    )
+
+    folium.GeoJson(
+        districts_gdf[["distrito", "geometry"]],
+        name="Distritos",
+        style_function=lambda _: {"color": "#64748B", "weight": 0.7, "fillOpacity": 0.0},
+        tooltip=folium.GeoJsonTooltip(fields=["distrito"], aliases=["Distrito:"]),
+    ).add_to(fmap)
+
+    if uncovered_df is not None and not uncovered_df.empty:
+        layer = folium.FeatureGroup(name="Setores SUS-dependentes descobertos", show=True)
+        for _, r in uncovered_df.iterrows():
+            folium.CircleMarker(
+                [r["latitude"], r["longitude"]],
+                radius=1.6,
+                color="#F59E0B",
+                weight=0,
+                fill=True,
+                fill_opacity=0.55,
+            ).add_to(layer)
+        layer.add_to(fmap)
+
+    ubs_layer = folium.FeatureGroup(name="UBS atuais", show=True)
+    for _, u in ubs_df.iterrows():
+        night = bool(u.get("atende_noite", False))
+        folium.CircleMarker(
+            [u["latitude"], u["longitude"]],
+            radius=2.5,
+            color="#1D4ED8" if night else "#94A3B8",
+            weight=0,
+            fill=True,
+            fill_opacity=0.9,
+            tooltip=f"{u.get('nome_fantasia', 'UBS')}{' (noturno/24h)' if night else ''}",
+        ).add_to(ubs_layer)
+    ubs_layer.add_to(fmap)
+
+    sites_layer = folium.FeatureGroup(name="Locais recomendados (MCLP)", show=True)
+    for _, s in sites_df.iterrows():
+        label = s.get("nome_fantasia") if scenario == "turno_estendido" else f"Nova sala #{int(s['ordem'])}"
+        popup = (
+            f"<b>#{int(s['ordem'])} — {label}</b><br>Distrito: {s.get('distrito', '—')}<br>"
+            f"Ganho: <b>{s['ganho_pop']:,.0f}</b> moradores SUS-dependentes".replace(",", ".")
+        )
+        folium.Circle(
+            [s["latitude"], s["longitude"]],
+            radius=radius_m,
+            color="#DC2626",
+            weight=1.5,
+            fill=True,
+            fill_opacity=0.10,
+        ).add_to(sites_layer)
+        folium.Marker(
+            [s["latitude"], s["longitude"]],
+            icon=folium.DivIcon(
+                html=(
+                    "<div style='background:#DC2626;color:white;border-radius:50%;width:22px;height:22px;"
+                    "display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;"
+                    f"border:2px solid white;box-shadow:0 0 3px rgba(0,0,0,.4)'>{int(s['ordem'])}</div>"
+                ),
+                icon_size=(22, 22),
+                icon_anchor=(11, 11),
+            ),
+            popup=folium.Popup(popup, max_width=280),
+        ).add_to(sites_layer)
+    sites_layer.add_to(fmap)
+
+    folium.LayerControl(collapsed=True).add_to(fmap)
+    return fmap
+
+
+def create_mclp_curve_chart(curva: pd.DataFrame, coberta_antes: float, demanda_total: float, p_sel: int) -> go.Figure:
+    """Curva de retornos decrescentes: nº de locais × % da população SUS-dependente coberta."""
+    pct = (coberta_antes + curva["ganho_acumulado"]) / demanda_total * 100
+    pct0 = coberta_antes / demanda_total * 100
+    x = [0] + curva["p"].tolist()
+    y = [pct0] + pct.tolist()
+    marg = [None] + curva["ganho_acumulado"].diff().fillna(curva["ganho_acumulado"]).tolist()
+    fig = go.Figure(
+        go.Scatter(
+            x=x,
+            y=y,
+            mode="lines+markers",
+            line=dict(color="#0D9488", width=2.5),
+            marker=dict(size=6),
+            customdata=marg,
+            hovertemplate="%{x} locais → %{y:.2f}% coberta<br>ganho do último: %{customdata:,.0f}<extra></extra>",
+        )
+    )
+    if p_sel in x:
+        fig.add_vline(x=p_sel, line_dash="dot", line_color="#DC2626", annotation_text=f"p = {p_sel}")
+    fig.update_layout(
+        title="Retornos decrescentes da cobertura",
+        xaxis_title="Número de locais (p)",
+        yaxis_title="% da pop. SUS-dependente coberta",
+        template="plotly_white",
+        height=340,
+        margin=dict(t=50, b=40, l=10, r=20),
+        separators=",.",
+    )
+    return fig
