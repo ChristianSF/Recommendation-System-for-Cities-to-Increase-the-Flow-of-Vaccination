@@ -1,398 +1,1960 @@
-import streamlit as st
+"""VacinaSP AI — Sistema Inteligente de Recomendação para Expansão do Fluxo de Vacinação (SP).
+
+Navegação em 3 etapas guiadas:
+1. Início & Metodologia: explica visualmente Voronoi, Fecho Convexo (Convex Hull),
+   Índice de Prioridade Vacinal (IPV 0–100), Eficiência Fiscal (SICONFI),
+   Vigilância de 15 Doenças Imunopreveníveis e Google Gemini AI.
+2. Panorama Estadual (SP — 645 Municípios): mapa coroplético interativo de todo o estado,
+   ranking de prioridade de investimento (IPV), filtros por porte populacional,
+   matriz de correlações (Spearman) e achados-chave do estudo.
+3. Análise Municipal Detalhada: mapa Folium interativo com Voronoi recortado e
+   vacinas por posto (UBS), quadrante de eficiência fiscal, painel 15 doenças × vacinas,
+   benchmark kNN e Plano de Ação estruturado com Google Gemini AI.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 import pandas as pd
-import numpy as np
-import plotly.graph_objects as go
-import geopandas as gpd
-import matplotlib.pyplot as plt
-from shapely.geometry import Point,Polygon,MultiPolygon
-from scipy.spatial import ConvexHull, convex_hull_plot_2d
-from scipy.spatial import Voronoi, voronoi_plot_2d
-import folium as fl
-
-plt.style.use("ggplot")
-
-# ### Importacao dos arquivos ### #
-def get_data1():
-    path = "data/final_novo_ibge_sp.csv"
-    return pd.read_csv(path)
-
-def get_data2():
-    path = "data/ranking_cities.csv"
-    return pd.read_csv(path)
-
-def get_shape():
-    path = "data/SP_Municipios_2020.shp"
-    return gpd.read_file(path)
-
-def get_postos():
-    path = "data/ubs_sp_com_pontos.csv"
-    return pd.read_csv(path)
-
-def get_doses():
-    path = "data/doses.csv"
-    return pd.read_csv(path, sep=";")
-
-
-# ## Nome da Apicacao ### #
-st.title("Sistema de Recomendação para Cidades Expandirem a Velocidade de Vacinação")
-#st.write('Orientações para combater o COVID')
-st.subheader("Para visualizar o mapa inteiro da cidade de São Paulo, [clique aqui](mapas/mapa_geral.html). ")
-
-st.write("\n")
-
-st.warning('Aviso: A criação da página ainda está em andamento, algumas funções podem não estar totalmente prontas.')
-
-# ### Craicao das sidebars ### #
-st.sidebar.header('Escolha sua cidade:')
-
-ibge = get_data1()
-cidades_similares = get_data2()
-cidades_similares = cidades_similares.drop(columns=['Unnamed: 0'])
-mapas = get_shape()
-doses = get_doses()
-
-cidade = ibge['Município']
-cidade_choice = st.sidebar.selectbox('Cidade', cidade)
-
-for index, i in mapas.iterrows():
-  mapas.loc[index, 'NM_MUN'] = str(i.NM_MUN).upper()
-
-map = mapas[mapas['NM_MUN'] == cidade_choice]
-cidade_ibge = ibge[ibge['Município'] == cidade_choice]
-
-#Informações da Cidade
-codigo_ibge = cidade_ibge['Codigo_IBGE'].values
-populacao = cidade_ibge['População Estimada'].values
-st.subheader("Informações sobre a cidade de {}".format(str(cidade_choice)))
-st.write(cidade_ibge.iloc[:,0:12])
-
-#Postos na cidade
-postos = get_postos()
-postos = postos.dropna()
-codigo_ibge = int(codigo_ibge)
-codigo_ibge = str(codigo_ibge)
-codigo_ibge_novo = codigo_ibge[:-1]
-codigo_ibge_novo = int(codigo_ibge_novo)
-
-n_postos_cidade = postos[postos['IBGE'] == codigo_ibge_novo]
-st.write("**Número de UBS na cidade, dentro e fora do território:** {} ".format(n_postos_cidade.shape[0]))
-doses_cidade1 = doses[doses['Município'] == str(cidade_choice)]
-st.write("**Porcentagem da população vacinada:** {}%".format(doses_cidade1.iloc[0]['% em relação a população geral']))
-
-postos['geometry'] = None
-for index, i in postos.iterrows():
-  postos.loc[index, 'geometry'] = Point(i.LONGITUDE, i.LATITUDE)
-
-gdf_postos = gpd.GeoDataFrame(postos, geometry='geometry')
-gdf_postos.crs = "epsg:4326"
-
-poly_map = map.iloc[0].geometry
-postos_cidade= gdf_postos[gdf_postos.intersects(poly_map)]
-
-fig, ax = plt.subplots(figsize=(10, 8))
-postos_cidade.plot(ax=ax)
-map.plot(ax=ax, facecolor='None', edgecolor="black")
-plt.xticks(rotation=45)
-plt.show()
-plt.savefig("img/map_postos.png")
-
-#Mapa
-map.plot()
-plt.xticks(rotation=45)
-plt.show()
-plt.savefig("img/map.png")
-
-#Plota Mapa
-st.subheader("Mapa da cidade de {}".format(str(cidade_choice)))
-st.image("img/map.png")
-
-st.subheader("Mapa da cidade {}, marcados com as Unidades Básicas de Saúde dentro do território do município.".format(str(cidade_choice)))
-st.image("img/map_postos.png")
-
-
-def voronoi_finite_polygons_2d(vor, radius=None):
-
-    if vor.points.shape[1] != 2:
-        raise ValueError("Requires 2D input")
-
-    new_regions = []
-    new_vertices = vor.vertices.tolist()
-
-    center = vor.points.mean(axis=0)
-    if radius is None:
-        radius = vor.points.ptp().max()
-
-    all_ridges = {}
-    for (p1, p2), (v1, v2) in zip(vor.ridge_points, vor.ridge_vertices):
-        all_ridges.setdefault(p1, []).append((p2, v1, v2))
-        all_ridges.setdefault(p2, []).append((p1, v1, v2))
-
-    for p1, region in enumerate(vor.point_region):
-        vertices = vor.regions[region]
-
-        if all(v >= 0 for v in vertices):
-            new_regions.append(vertices)
-            continue
-
-        ridges = all_ridges[p1]
-        new_region = [v for v in vertices if v >= 0]
-
-        for p2, v1, v2 in ridges:
-            if v2 < 0:
-                v1, v2 = v2, v1
-            if v1 >= 0:
-                continue
-
-            t = vor.points[p2] - vor.points[p1]
-            t /= np.linalg.norm(t)
-            n = np.array([-t[1], t[0]])
-
-            midpoint = vor.points[[p1, p2]].mean(axis=0)
-            direction = np.sign(np.dot(midpoint - center, n)) * n
-            far_point = vor.vertices[v2] + direction * radius
-
-            new_region.append(len(new_vertices))
-            new_vertices.append(far_point.tolist())
-
-        vs = np.asarray([new_vertices[v] for v in new_region])
-        c = vs.mean(axis=0)
-        angles = np.arctan2(vs[:,1] - c[1], vs[:,0] - c[0])
-        new_region = np.array(new_region)[np.argsort(angles)]
-
-        new_regions.append(new_region.tolist())
-
-    return new_regions, np.asarray(new_vertices)
-
-pop_ubs = populacao/n_postos_cidade.shape[0]
-
-#Eixo convexo
-if n_postos_cidade.shape[0] > 2:
-    coords = ['LATITUDE', 'LONGITUDE']
-    postos_coords_cidade = postos_cidade[coords]
-    postos_coords_cidade = np.asarray(postos_coords_cidade)
-
-    hull = ConvexHull(postos_coords_cidade)
-
-    _ = convex_hull_plot_2d(hull)
-    #plt.show()
-    plt.savefig("img/convex_hull.png")
-
-    st.subheader("Eixo convexo formado pelas UBS da cidade {}".format(str(cidade_choice)))
-    st.write("**Número de habitantes para cada UBS:** {}".format(populacao/n_postos_cidade.shape[0]))
-    st.write("**Área do Eixo convexo:** {}".format(hull.area))
-    st.image("img/convex_hull.png")
-    area_eixo = hull.area
-
-    st.subheader("Diagrama de Voronoi formado pelas UBS da cidade:")
-    vor = Voronoi(postos_coords_cidade)
-    regions, vertices = voronoi_finite_polygons_2d(vor)
-
-    for region in regions:
-        polygon = vertices[region]
-        plt.fill(*zip(*polygon), alpha=0.4)
-
-    plt.plot(postos_coords_cidade[:, 0], postos_coords_cidade[:, 1], 'ko')
-    plt.xlim(vor.min_bound[0] - 0.1, vor.max_bound[0] + 0.1)
-    plt.ylim(vor.min_bound[1] - 0.1, vor.max_bound[1] + 0.05)
-    #plt.show()
-    plt.savefig("img/diagrama_voronoi.png")
-
-    st.image("img/diagrama_voronoi.png")
-
-elif n_postos_cidade.shape[0] == 2:
-    st.write("Sua cidade possui apenas **{}** UBS, com isso temos cerca de **{}** habitantes para cada uma".format(n_postos_cidade[0], populacao/n_postos_cidade.shape[0]))
-
-elif n_postos_cidade.shape[0] == 1:
-    st.write("Sua cidade possui apenas **1** Unidade Básica de Saúde.")
-
-else:
-    st.write("Sua cidade **não possui nenhuma** Unidade Básica de Saúde.")
-
-#===========================
-#Mapa interativo:
-
-#st.subheader("Mapa:")
-for index, i in mapas.iterrows():
-    qtd_postos = len(postos[gdf_postos.intersects(i.geometry)])
-    mapas.loc[index, 'qtd_postos'] = qtd_postos
-
-#media_lat = gdf_postos['LATITUDE'].mean()
-#media_log = gdf_postos['LONGITUDE'].mean()
-
-#mapa = fl.Map(location=[media_lat, media_log], zoom_start=7)
-
-#for _, i in mapas.iterrows():
-    #municipio_geojson = fl.features.GeoJson(i.geometry,
-     #                                       style_function=lambda feature: {
-    #                                            'color': 'purple',
-   #                                            'weight': 2,
-  #                                              'fillOpacity': 0.1
- #                                           })
-
-
-#    popup = fl.Popup("""
-#                 Municipio: {}
-#                 Quantidade postos: {}
-#               """.format(i.NM_MUN, str(int(i.qtd_postos))))
-
-#    popup.add_to(municipio_geojson)
-#    municipio_geojson.add_to(mapa)
-
-#mapa.save("mapas/mapa_geral.html")
-
-##st.components.v1.iframe("mapas/mapa_geral.html")
-#st.write(mapa)
-
-
-
-#media_lat = postos_cidade['LATITUDE'].mean()
-#media_log = postos_cidade['LONGITUDE'].mean()
-
-#mapa = fl.Map(location=[media_lat, media_log], zoom_start=9)
-
-#municipio_geojson = fl.features.GeoJson(postos_cidade.geometry,
-     #                                   style_function=lambda feature: {
-   #                                         'color': 'purple',
-   #                                         'weight': 2,
-  #                                              'fillOpacity': 0.1
- #                                       })
-
-#popup = fl.Popup("Municipio: {}"
-#                "Quantidade postos: {}".format(cidade_choice, n_postos_cidade[0]))
-
-#popup.add_to(municipio_geojson)
-#municipio_geojson.add_to(mapa)
-
-#mapa.save("mapas/mapa_cidade.html")
-#folium_static(mapa)
-
-#st.components.v1.iframe("mapas/mapa_cidade.html")
-#st.write(mapa)
-
-#========================== Voronoi
-
-st.subheader("Confira as 5 cidades mais parecidas com a cidade que voce escolheu: ")
-
-st.warning('Aviso: A similaridade foi baseada em População Estimada e Densidade Demográfica')
-
-cidades_proximas = cidades_similares[cidades_similares['target_city'] == int(codigo_ibge)]
-
-cidades_proximas_lista = cidades_proximas.values.tolist()
-
-cidade1 = ibge[ibge['Codigo_IBGE'] == cidades_proximas_lista[0][1]]
-cidade1 = str(cidade1['Município'].values)
-cidade2 = ibge[ibge['Codigo_IBGE'] == cidades_proximas_lista[0][2]]
-cidade2 = str(cidade2['Município'].values)
-cidade3 = ibge[ibge['Codigo_IBGE'] == cidades_proximas_lista[0][3]]
-cidade3 = str(cidade3['Município'].values)
-cidade4 = ibge[ibge['Codigo_IBGE'] == cidades_proximas_lista[0][4]]
-cidade4 = str(cidade4['Município'].values)
-cidade5 = ibge[ibge['Codigo_IBGE'] == cidades_proximas_lista[0][5]]
-cidade5 = str(cidade5['Município'].values)
-
-cidade1 = str(cidade1.replace("['", ""))
-cidade1 = str(cidade1.replace("']", ""))
-cidade2 = str(cidade2.replace("['", ""))
-cidade2 = str(cidade2.replace("']", ""))
-cidade3 = str(cidade3.replace("['", ""))
-cidade3 = str(cidade3.replace("']", ""))
-cidade4 = str(cidade4.replace("['", ""))
-cidade4 = str(cidade4.replace("']", ""))
-cidade5 = str(cidade5.replace("['", ""))
-cidade5 = str(cidade5.replace("']", ""))
-
-lista_cidades_proximas_grafico = []
-lista_cidades_proximas_grafico.append(cidade_choice)
-lista_cidades_proximas_grafico.append(cidade1)
-lista_cidades_proximas_grafico.append(cidade2)
-lista_cidades_proximas_grafico.append(cidade3)
-lista_cidades_proximas_grafico.append(cidade4)
-lista_cidades_proximas_grafico.append(cidade5)
-
-st.write("**{}, {}, {}, {}, {}.**".format(cidade1, cidade2, cidade3, cidade4, cidade5))
-
-lista_doses = []
-doses_cidade1 = doses[doses['Município'] == str(cidade_choice)]
-lista_doses.append(str(doses_cidade1.iloc[0]['% em relação a população geral']))
-
-doses_cidade2 = doses[doses['Município'] == cidade1]
-lista_doses.append(str(doses_cidade2.iloc[0]['% em relação a população geral']))
-
-doses_cidade3 = doses[doses['Município'] == cidade2]
-lista_doses.append(str(doses_cidade3.iloc[0]['% em relação a população geral']))
-
-doses_cidade4 = doses[doses['Município'] == cidade3]
-lista_doses.append(str(doses_cidade4.iloc[0]['% em relação a população geral']))
-
-doses_cidade5 = doses[doses['Município'] == cidade4]
-lista_doses.append(str(doses_cidade5.iloc[0]['% em relação a população geral']))
-
-doses_cidade6 = doses[doses['Município'] == cidade5]
-lista_doses.append(str(doses_cidade6.iloc[0]['% em relação a população geral']))
-
-for i in range(6):
-    lista_doses[i] = lista_doses[i].replace("," , ".")
-    lista_doses[i] = float(lista_doses[i])
-
-layout = go.Layout(title="Porcentagem em relação a população geral de cidades similares",
-                   yaxis=go.layout.YAxis(title='Porcentagem em relação a população geral'),
-                   xaxis=go.layout.XAxis(title='Cidades', tickangle=45))
-
-data = [go.Bar(x=lista_cidades_proximas_grafico, y=lista_doses,  hoverinfo='x',
-               text=lista_doses,
-               marker=dict(color=lista_doses, colorscale='YlGnBu'),
-               textposition='outside',textfont=dict(
-                                                  family="sans serif",
-                                                  size=16,
-                                                  color="gray"))]
-
-
-fig = go.Figure(data=data, layout=layout)
-st.write("Veja como a vacinação da sua cidade se compara as cidades similares: ")
-st.plotly_chart(fig, use_container_width=True)
-
-
-st.header("**Recomendações:**")
-
-if n_postos_cidade.shape[0] > 2:
-    if area_eixo <= 0.5 and area_eixo > 0.09:
-        st.write("As Unidades Básicas de Saúde da sua cidade poderiam estar mais espalhadas,"
-                 " assim elas atenderiam uma população maior e possivelmente rural.")
-        st.write("\n")
+import streamlit as st
+from streamlit_folium import st_folium
+
+from src.config import DEFAULT_GEMINI_MODEL, GEMINI_MODELS
+from src.data_loader import (
+    capital_data_exists,
+    capital_voronoi_exists,
+    load_capital_districts,
+    load_capital_districts_geo,
+    load_capital_moran_lisa,
+    load_capital_ubs,
+    load_capital_voronoi_geo,
+    load_metadata,
+    load_municipios,
+    load_pni_hist_municipios,
+    load_pni_hist_ubs,
+    load_pni_hist_vacinas_mun,
+    load_pni_ubs_vaccines,
+    load_pni_vaccines,
+    load_sp_geometries,
+    load_sp_moran_lisa,
+    load_ubs,
+    pni_history_exists,
+    processed_data_exists,
+)
+from src.geo_analysis import analyze_city_spatial
+from src.llm_advisor import (
+    PlanoAcaoMunicipal,
+    build_city_context_payload,
+    build_deterministic_alerts,
+    compute_state_medians,
+    format_plan_as_markdown,
+    generate_gemini_action_plan,
+)
+from src.llm_faithfulness import audit_plan_faithfulness
+from src.priority_index import BASE_WEIGHTS, POP_TIER_ORDER, ipv_weight_sensitivity
+from src.similarity import find_similar_cities
+from src.visualizations import (
+    create_ans_sus_comparison_chart,
+    create_capital_districts_folium_map,
+    create_capital_overload_scatter,
+    create_capital_voronoi_folium_map,
+    create_capital_zones_chart,
+    create_city_age_history_chart,
+    create_city_folium_map,
+    create_city_history_timeline_chart,
+    create_correlation_heatmap,
+    create_efficiency_quadrant_chart,
+    create_epidemiological_comparison_chart,
+    create_ipv_pillars_chart,
+    create_ipv_rank_uncertainty_chart,
+    create_lisa_cluster_map,
+    create_methodology_demo_figure,
+    create_moran_scatter_plot,
+    create_peer_comparison_chart,
+    create_sp_choropleth_map,
+    create_ubs_history_chart,
+    create_ubs_vaccines_chart,
+    create_ubs_workload_chart,
+    create_vaccines_chart,
+)
+
+st.set_page_config(
+    page_title="VacinaSP AI — Inteligência para Vacinação em SP",
+    page_icon="💉",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; }
+    div[data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        padding: 12px 16px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .crit-badge {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.85rem;
+        color: #FFFFFF;
+    }
+    .hero-box {
+        background: linear-gradient(135deg, #0F766E 0%, #0369A1 100%);
+        color: #FFFFFF;
+        padding: 28px 32px;
+        border-radius: 14px;
+        margin-bottom: 1.25rem;
+    }
+    .hero-box h1 { color: #FFFFFF !important; margin: 0 0 8px 0; font-size: 2.0rem; }
+    .hero-box p { color: #E2E8F0; margin: 0; font-size: 1.05rem; line-height: 1.5; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+PAGES = [
+    "🏠 Início & Metodologia",
+    "🏛️ Panorama Estadual (SP)",
+    "🗺️ Análise Municipal Detalhada",
+    "🏙️ Capital SP (96 Distritos)",
+]
+
+
+def fmt_int(val) -> str:
+    if val is None or pd.isna(val):
+        return "—"
+    return f"{int(round(float(val))):,}".replace(",", ".")
+
+
+def fmt_brl(val) -> str:
+    if val is None or pd.isna(val):
+        return "—"
+    return f"R$ {float(val):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def fmt_num(val, decimals: int = 1, suffix: str = "") -> str:
+    if val is None or pd.isna(val):
+        return "—"
+    return f"{float(val):,.{decimals}f}{suffix}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+@st.cache_data(show_spinner=False)
+def cached_ipv_sensitivity(df: pd.DataFrame, n_sim: int, concentration: float) -> dict:
+    """Cache da análise de sensibilidade dos pesos do IPV (Monte Carlo) por recorte."""
+    return ipv_weight_sensitivity(df, n_sim=n_sim, concentration=concentration, top_k=20)
+
+
+def render_ipv_sensitivity_section(filtered_df: pd.DataFrame, tier_filter: str) -> None:
+    """Expander com a análise de robustez dos pesos do IPV (OECD/JRC, 2008)."""
+    with st.expander("🎲 Robustez do ranking: e se os pesos do IPV fossem outros? (Análise de Sensibilidade)"):
+        st.caption(
+            "Segue o *Handbook on Constructing Composite Indicators* (OECD/JRC, 2008): sorteamos milhares de "
+            "combinações de pesos para os 4 pilares — Dirichlet centrada nos pesos originais "
+            f"({' / '.join(f'{w * 100:.0f}%' for w in BASE_WEIGHTS)}) — e medimos quanto o ranking muda. "
+            "Municípios que permanecem no Top 20 na grande maioria dos cenários são prioridades **robustas**, "
+            "independentes da escolha subjetiva dos pesos."
+        )
+        sc1, sc2 = st.columns(2)
+        with sc1:
+            n_sim = st.select_slider("Número de simulações", options=[500, 1000, 2000, 5000], value=2000)
+        with sc2:
+            conc_label = st.select_slider(
+                "Intensidade da perturbação dos pesos",
+                options=["Pequena", "Moderada", "Grande"],
+                value="Moderada",
+            )
+        concentration = {"Pequena": 60.0, "Moderada": 20.0, "Grande": 6.0}[conc_label]
+
+        if len(filtered_df) < 25:
+            st.info("Recorte com poucos municípios — selecione um porte maior para uma análise significativa.")
+            return
+
+        sens = cached_ipv_sensitivity(filtered_df, n_sim, concentration)
+        res, mun, cen = sens["resumo"], sens["municipios"], sens["cenarios"]
+
+        def br(x: float, d: int = 2) -> str:
+            return f"{x:.{d}f}".replace(".", ",")
+
+        m1, m2 = st.columns(2)
+        m3, m4 = st.columns(2)
+        m1.metric("Spearman médio vs. original", br(res["local_spearman_media"], 3),
+                  delta=f"P5 = {br(res['local_spearman_p05'], 3)}", delta_color="off", delta_arrow="off")
+        m2.metric("Top 20 mantido (média)", f"{res['local_topk_media_pct']:.0f}%",
+                  delta=f"P5 = {res['local_topk_p05_pct']:.0f}%", delta_color="off", delta_arrow="off")
+        m3.metric("Prioridades robustas", f"{res['n_top_k_robustos']} de 20",
+                  delta="P(Top 20) ≥ 90%", delta_color="off", delta_arrow="off")
+        m4.metric("Spearman c/ pesos 100% aleatórios", br(res["unif_spearman_media"]),
+                  delta=f"Top 20 mantido: {res['unif_topk_media_pct']:.0f}%", delta_color="off", delta_arrow="off")
+        st.caption(
+            "Desvio padrão de cada peso nas simulações (Infra / Fluxo / Epi / Sociofisc.): "
+            + " / ".join(f"±{br(x, 1)} p.p." for x in res["peso_desvio_pp"])
+            + f" — {res['n_municipios']} municípios, {fmt_int(res['n_sim'])} cenários."
+        )
+
+        st.plotly_chart(create_ipv_rank_uncertainty_chart(mun), width="stretch")
+        st.caption("🟢 P(Top 20) ≥ 90% · 🟠 60–90% · 🔴 < 60%. Barra = intervalo P5–P95 do ranking; traço preto = ranking original.")
+
+        st.markdown("**Cenários determinísticos: pesos iguais e remoção de um pilar por vez (leave-one-out)**")
+        st.dataframe(
+            cen.rename(
+                columns={
+                    "cenario": "Cenário",
+                    "pesos": "Pesos (Infra / Fluxo / Epi / Sociofisc.)",
+                    "spearman_vs_base": "Spearman vs. original",
+                    "top20_mantidos_pct": "% do Top 20 mantido",
+                }
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+        worst = cen.iloc[1:].sort_values("spearman_vs_base").iloc[0]
+        st.caption(
+            f"O pilar mais influente é aquele cuja remoção mais altera o ranking: **{worst['cenario'].replace('Sem ', '')}** "
+            f"(Spearman cai para {br(worst['spearman_vs_base'])})."
+        )
+
+
+def render_faithfulness_audit(plan: PlanoAcaoMunicipal, payload: dict) -> None:
+    """Auditoria automática: cada número citado pelo Gemini existe nos dados enviados?"""
+    rep = audit_plan_faithfulness(plan, payload)
+    st.markdown("##### 🔎 Auditoria de Fidelidade Numérica do Plano")
+    if rep.n_avaliadas == 0:
+        st.info("O plano não cita números verificáveis.")
+        return
+
+    a1, a2, a3, a4 = st.columns(4)
+    a1.metric("Números verificados", f"{rep.n_exato + rep.n_derivado} de {rep.n_avaliadas}",
+              delta=f"{fmt_num(rep.fidelidade_pct)}% de fidelidade", delta_color="off", delta_arrow="off")
+    a2.metric("Não encontrados nos dados", rep.n_nao_verificado,
+              delta="revisar" if rep.n_nao_verificado else "nenhum",
+              delta_color="inverse" if rep.n_nao_verificado else "off", delta_arrow="off")
+    a3.metric("Ações com base numérica", f"{fmt_num(rep.acoes_fundamentadas_pct, 0)}%",
+              delta="justificativa cita dado verificado", delta_color="off", delta_arrow="off")
+    a4.metric("Fidelidade ajustada ao acaso", f"{fmt_num(rep.fidelidade_ajustada_pct)}%",
+              delta=f"acaso = {fmt_num(rep.taxa_acaso_pct)}%", delta_color="off", delta_arrow="off")
+
+    if rep.n_nao_verificado:
+        st.warning(
+            f"**{rep.n_nao_verificado} número(s)** citados pelo modelo não foram encontrados no JSON enviado "
+            "(nem como cálculo simples entre indicadores equivalentes). Podem ser alucinações — revise antes de usar o plano."
+        )
+    status_label = {
+        "exato": "✅ Exato",
+        "derivado": "🧮 Derivado",
+        "nao_verificado": "❌ Não encontrado",
+        "projecao": "📈 Projeção",
+        "ignorado": "➖ Ignorado",
+    }
+    with st.expander("Ver todas as alegações numéricas e suas fontes no JSON"):
+        st.caption(
+            "**Exato**: valor presente no JSON (na precisão escrita). **Derivado**: diferença, razão ou variação % entre "
+            "o mesmo indicador do município, da mediana SP ou de cidades similares (ou vs. parâmetros do MS). "
+            "**Projeção**: meta em *impacto esperado*, fora do escore. **Ignorado**: anos, unidades e contagens ≤ 10. "
+            "A *taxa de acaso* repete a verificação com os números perturbados em ±10–50%."
+        )
+        show = rep.claims.assign(status=rep.claims["status"].map(status_label))
+        st.dataframe(
+            show[["status", "numero", "campo", "fonte_no_payload", "contexto"]].rename(
+                columns={"status": "Status", "numero": "Número", "campo": "Campo do plano",
+                         "fonte_no_payload": "Fonte no JSON", "contexto": "Trecho"}
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+
+
+def navigate_to(page_name: str, city_name: str | None = None) -> None:
+    """Callback seguro (`on_click`) para alternar de página e opcionalmente de município."""
+    st.session_state["nav_page"] = page_name
+    if city_name is not None:
+        st.session_state["selected_city_name"] = city_name
+
+
+# =============================================================================
+# PÁGINA 1: INÍCIO & METODOLOGIA (EXPLICAÇÃO VISUAL + GUIAS PARA OS MAPAS)
+# =============================================================================
+def render_home_page(municipios_df: pd.DataFrame, ubs_df: pd.DataFrame, pni_period_label: str) -> None:
+    st.markdown(
+        """
+        <div class="hero-box">
+            <h1>💉 VacinaSP AI — Inteligência Territorial para Vacinação</h1>
+            <p>
+                Plataforma aberta de análise geoespacial, fiscal, epidemiológica e IA generativa para apoiar
+                gestores públicos a identificar gargalos, priorizar investimentos e aumentar o fluxo de
+                vacinação nos <b>645 municípios do Estado de São Paulo</b>.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # KPIs gerais do estado
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        st.metric("Municípios Analisados", fmt_int(len(municipios_df)), delta="100% do Estado de SP", delta_color="off")
+    with c2:
+        st.metric("População Est. 2026", f"{municipios_df['populacao_estimada_2026'].sum()/1e6:.1f} mi", delta="IBGE 2026", delta_color="off")
+    with c3:
+        st.metric("UBS / Postos SUS", fmt_int(len(ubs_df)), delta=f"{fmt_int(ubs_df['atende_noite'].sum())} turno noturno/24h", delta_color="off")
+    with c4:
+        st.metric(f"Doses PNI ({pni_period_label})", f"{municipios_df['doses_aplicadas_mes'].sum()/1e6:.2f} mi", delta="62 tipos de vacina", delta_color="off")
+    with c5:
+        n_crit = int((municipios_df["ipv_faixa"] == "Crítica").sum())
+        st.metric("Municípios em Prioridade Crítica", fmt_int(n_crit), delta="IPV ≥ 70 / 100", delta_color="off")
+
+    st.write("")
+
+    # CTAs principais logo acima da metodologia para quem já quiser ir direto aos mapas
+    cta1, cta2 = st.columns(2, gap="medium")
+    with cta1:
+        st.button(
+            "🏛️ Ir para o Panorama Estadual (Mapa de SP + Ranking de Prioridade)",
+            type="primary",
+            width="stretch",
+            on_click=navigate_to,
+            args=("🏛️ Panorama Estadual (SP)",),
+        )
+    with cta2:
+        st.button(
+            "🗺️ Ir para a Análise Municipal (Voronoi, Postos & Gemini AI)",
+            width="stretch",
+            on_click=navigate_to,
+            args=("🗺️ Análise Municipal Detalhada",),
+        )
+
+    st.divider()
+
+    # Seção didática: Voronoi e Fecho Convexo
+    st.header("🧭 Como funcionam os conceitos geoespaciais do sistema?")
+    st.write(
+        "Antes de explorar os mapas, entenda em 1 minuto o que significam as duas principais ferramentas "
+        "de geometria computacional usadas aqui para medir se as UBS de uma cidade estão bem distribuídas:"
+    )
+
+    st.plotly_chart(create_methodology_demo_figure(), width="stretch")
+
+    m1, m2 = st.columns(2, gap="large")
+    with m1:
+        with st.container(border=True):
+            st.subheader("📐 Diagrama de Voronoi (Área de Influência)")
+            st.markdown(
+                """
+                - **O que é?** Divide o território do município em polígonos ("células"), um para cada UBS.
+                  Qualquer ponto dentro de uma célula está **mais próximo daquela UBS** do que de qualquer outra.
+                - **Para que serve na vacinação?** Permite enxergar rapidamente **vazios assistenciais**:
+                  células muito grandes (destacadas em **vermelho** no mapa) indicam regiões onde o cidadão
+                  precisa percorrer grandes distâncias até um posto de vacinação.
+                - **Como interpretar o CV (Coeficiente de Variação)?** Quanto maior o CV das áreas de Voronoi,
+                  mais **desigual** é a distribuição espacial das UBS no município.
+                - **Cálculo real em km²:** Todas as geometrias são projetadas para o sistema métrico oficial
+                  do Brasil (**SIRGAS 2000 / UTM 23S**) e recortadas exatamente ao limite do município.
+                """
+            )
+    with m2:
+        with st.container(border=True):
+            st.subheader("🔷 Fecho Convexo / Convex Hull (Alcance Territorial)")
+            st.markdown(
+                """
+                - **O que é?** Imagine esticar um elástico ao redor de todas as UBS da cidade — a figura
+                  formada por esse elástico é o **Fecho Convexo**.
+                - **Para que serve na vacinação?** Mede o **alcance geográfico da rede de postos**.
+                  Se o Fecho Convexo cobre apenas **5% ou 10%** da área de um município extenso, isso revela
+                  que quase todas as UBS estão concentradas no centro urbano, deixando bairros afastados e
+                  zonas rurais fora do raio principal.
+                - **Decisão prática:** Baixa cobertura do Fecho Convexo + distância máxima alta (em km) é o
+                  sinal clássico para priorizar **Unidades Móveis de Vacinação**, busca ativa rural ou abertura
+                  de novos postos descentralizados.
+                """
+            )
+
+    st.write("")
+    st.header("🎯 Como funciona o Índice de Prioridade Vacinal (IPV — 0 a 100)")
+    st.write(
+        "Para responder **quais municípios paulistas precisam de investimento com maior urgência**, o sistema "
+        "calcula um índice composto de 0 a 100 baseado em 4 pilares ponderados — sempre comparando indicadores "
+        "sensíveis ao tamanho da cidade dentro da **mesma faixa populacional** (evitando distorções como comparar "
+        "o piso do FPM de microcidades de 1.000 hab. com metrópoles de 1 milhão de hab.):"
+    )
+
+    p1, p2, p3, p4 = st.columns(4)
+    with p1:
+        with st.container(border=True):
+            st.markdown("### 🏥 25%")
+            st.markdown("**Infraestrutura & Acesso**")
+            st.caption("Hab./UBS (ajustado ao porte), carência de turno noturno/24h e UBS sem vacinação ativa.")
+    with p2:
+        with st.container(border=True):
+            st.markdown("### 💉 30%")
+            st.markdown("**Fluxo Vacinal & Evasão**")
+            st.caption("Ritmo de doses/1.000 hab. (PNI) e evasão de moradores se vacinando em cidades vizinhas.")
+    with p3:
+        with st.container(border=True):
+            st.markdown("### 🦠 25%")
+            st.markdown("**Risco Epidemiológico**")
+            st.caption("Incidência de SRAG (Influenza, COVID, VSR), Dengue, Tuberculose, Hepatite B, Meningites e Febre Amarela.")
+    with p4:
+        with st.container(border=True):
+            st.markdown("### 💰 20%")
+            st.markdown("**Contexto Sociofiscal**")
+            st.caption("Investimento em Saúde per capita (SICONFI, ajustado ao porte), IDHM e Alfabetização (Censo 2022).")
+
+    st.write("")
+    with st.expander("🤖 E qual o papel do Benchmark (kNN) e do Google Gemini AI?"):
+        st.markdown(
+            """
+            1. **Benchmark Multidimensional (`scikit-learn` kNN)**: em vez de comparar cidades aleatórias,
+               o algoritmo encontra os **5 municípios mais parecidos** com a cidade analisada em população,
+               densidade, área, PIB per capita, IDHM, alfabetização e investimento em Saúde e Educação.
+            2. **Vacinas por Posto (CNES × PNI)**: cada UBS no mapa exibe o volume exato de doses aplicadas
+               e o mix de imunobiológicos no período, revelando postos sobrecarregados vs. ociosos.
+            3. **Google Gemini AI (Saída Estruturada)**: recebe todos os 63 indicadores reais em JSON e
+               gera um **Plano de Ação Municipal priorizado** (curto, médio e longo prazo) distinguindo
+               problemas de orçamento, gestão operacional, distribuição territorial e risco epidemiológico.
+            """
+        )
+
+    st.divider()
+    b1, b2, b3 = st.columns(3)
+    with b1:
+        st.button(
+            "🏛️ Abrir Mapa do Estado de SP (645 cidades)",
+            type="primary",
+            width="stretch",
+            key="cta_bottom_state",
+            on_click=navigate_to,
+            args=("🏛️ Panorama Estadual (SP)",),
+        )
+    with b2:
+        st.button(
+            "🔎 Ver caso crítico: Guarulhos (IPV 70,8)",
+            width="stretch",
+            key="cta_guarulhos",
+            on_click=navigate_to,
+            args=("🗺️ Análise Municipal Detalhada", "Guarulhos"),
+        )
+    with b3:
+        st.button(
+            "🏙️ Explorar Capital SP (96 Distritos & 492 UBS)",
+            width="stretch",
+            key="cta_sp",
+            on_click=navigate_to,
+            args=("🏙️ Capital SP (96 Distritos)",),
+        )
+
+
+# =============================================================================
+# PÁGINA 2: PANORAMA ESTADUAL (SP — 645 MUNICÍPIOS + IPV + CORRELAÇÕES)
+# =============================================================================
+def render_state_panorama_page(
+    municipios_df: pd.DataFrame,
+    geometries_gdf,
+    pni_period_label: str,
+) -> None:
+    st.title("🏛️ Panorama Estadual — São Paulo (645 Municípios)")
+    st.caption(
+        f"Visão macro de prioridade de investimento (IPV), ritmo vacinal ({pni_period_label}), "
+        "infraestrutura SUS (CNES), investimento público (SICONFI) e doenças imunopreveníveis."
+    )
+
+    # Filtros no topo
+    fc1, fc2 = st.columns([1.4, 1.0])
+    with fc1:
+        metric_options = {
+            "🎯 Índice de Prioridade Vacinal (IPV 0–100)": ("ipv_score", "IPV (0–100)", "YlOrRd", False),
+            "💉 Ritmo Vacinal (Doses / 1.000 hab.)": ("doses_por_1000_hab", "Doses / 1.000 hab.", "YlGnBu", False),
+            "🏥 Pressão por Posto — Bruta (Habitantes / UBS)": ("hab_por_ubs", "Habitantes / UBS", "OrRd", False),
+            "🛡️ Pressão Real SUS — Hab. SUS-dep. / UBS (ANS)": ("hab_sus_por_ubs", "Hab. SUS-dep. / UBS (ANS)", "OrRd", False),
+            "🏦 Cobertura de Planos Privados — ANS (%)": ("cobertura_privada_ans_pct", "Cobertura Privada ANS (%)", "PuBu", False),
+            "💰 Investimento em Saúde per capita (R$)": ("investimento_saude_per_capita", "Saúde / hab. (R$)", "Viridis", False),
+            "📚 Investimento em Educação per capita (R$)": ("investimento_educacao_per_capita", "Educação / hab. (R$)", "Blues", False),
+            "🦠 Incidência SRAG 2026 (/ 100k hab.)": ("srag_por_100k_hab", "SRAG / 100k hab.", "Reds", False),
+            "🦟 Incidência Dengue 2026 (/ 100k hab.)": ("dengue_por_100k_hab", "Dengue / 100k hab.", "Oranges", False),
+            "📈 IDHM (Censo 2010)": ("idhm_2010", "IDHM", "Tealgrn", False),
+        }
+        metric_options = {k: v for k, v in metric_options.items() if v[0] in municipios_df.columns}
+        chosen_metric_key = st.selectbox("Indicador para o Mapa e Rankings:", list(metric_options.keys()))
+        m_col, m_label, m_scale, m_rev = metric_options[chosen_metric_key]
+
+    with fc2:
+        tier_filter = st.selectbox(
+            "Filtrar rankings por porte populacional:",
+            options=["Todos os 645 municípios", *POP_TIER_ORDER],
+        )
+
+    filtered_df = (
+        municipios_df
+        if tier_filter == "Todos os 645 municípios"
+        else municipios_df[municipios_df["porte_populacional"] == tier_filter].copy()
+    )
+
+    # Mapa Coroplético de todo o Estado de SP
+    fig_sp_map = create_sp_choropleth_map(
+        df=municipios_df,
+        geometries_gdf=geometries_gdf,
+        metric_col=m_col,
+        metric_label=m_label,
+        color_scale=m_scale,
+        reverse_scale=m_rev,
+    )
+    st.plotly_chart(fig_sp_map, width="stretch")
+
+    # Achados-chave automáticos do estudo
+    st.subheader("💡 Achados Estruturais do Estudo Estadual")
+    over12k = municipios_df[municipios_df["hab_por_ubs"] > 12_000]
+    pct_over12k_big = (
+        (over12k["populacao_estimada_2026"] >= 100_000).mean() * 100.0 if len(over12k) > 0 else 0.0
+    )
+    top_saude_city = municipios_df.nlargest(1, "investimento_saude_per_capita").iloc[0]
+    top_saude_big = municipios_df[municipios_df["populacao_estimada_2026"] >= 50_000].nlargest(
+        1, "investimento_saude_per_capita"
+    ).iloc[0]
+    top_evasion = municipios_df.nsmallest(1, "saldo_fluxo_doses").iloc[0]
+    fa_muns = int(
+        (
+            (municipios_df["febre_amarela_humanos_24_26"] > 0)
+            | (municipios_df["febre_amarela_epizootias_24_26"] > 0)
+        ).sum()
+    )
+
+    a1, a2, a3, a4 = st.columns(4)
+    with a1:
+        st.info(
+            f"**Efeito Metrópole (>100k hab.)**\n\n"
+            f"**{pct_over12k_big:.0f}%** das {len(over12k)} cidades acima de 12 mil hab./UBS têm mais de 100 mil habitantes "
+            "— justificando a normalização do IPV por porte e o zoom por bairros na Capital."
+        )
+    with a2:
+        st.info(
+            f"**Efeito Piso do FPM vs. Polos**\n\n"
+            f"No geral, **{top_saude_city['municipio']}** lidera Saúde/hab. ({fmt_brl(top_saude_city['investimento_saude_per_capita'])}, "
+            f"{fmt_int(top_saude_city['populacao_estimada_2026'])} hab.). Acima de 50k hab., lidera **{top_saude_big['municipio']}** ({fmt_brl(top_saude_big['investimento_saude_per_capita'])})."
+        )
+    with a3:
+        st.warning(
+            f"**Maior Evasão de Fluxo Vacinal**\n\n"
+            f"**{top_evasion['municipio']}** teve saldo de **{fmt_int(top_evasion['saldo_fluxo_doses'])} doses** no mês "
+            f"({fmt_int(top_evasion['doses_aplicadas_mes'])} locais vs. {fmt_int(top_evasion['doses_residentes_mes'])} residentes vacinados)."
+        )
+    with a4:
+        st.error(
+            f"**Alerta Febre Amarela (2024–2026)**\n\n"
+            f"**{fa_muns} municípios** paulistas registraram casos humanos ({int(municipios_df['febre_amarela_humanos_24_26'].sum())}) "
+            f"ou epizootias em primatas ({int(municipios_df['febre_amarela_epizootias_24_26'].sum())})."
+        )
+
+    st.divider()
+
+    # Top 20 Prioridade de Investimento (IPV) no porte selecionado
+    st.subheader(f"🎯 Top 20 Municípios Prioritários para Investimento — {tier_filter}")
+    st.caption(
+        "Ordenados pelo **Índice de Prioridade Vacinal (IPV 0–100)**. Selecione qualquer município abaixo para abrir o mapa Voronoi e o consultor Gemini."
+    )
+
+    top20 = filtered_df.nlargest(20, "ipv_score").copy()
+    cols_ipv = [
+        "ipv_ranking_sp",
+        "municipio",
+        "porte_populacional",
+        "populacao_estimada_2026",
+        "ipv_score",
+        "ipv_faixa",
+        "principal_gargalo",
+        "score_infraestrutura",
+        "score_fluxo_vacinal",
+        "score_epidemiologico",
+        "score_sociofiscal",
+        "doses_por_1000_hab",
+        "hab_por_ubs",
+        "investimento_saude_per_capita",
+    ]
+    rename_ipv = {
+        "ipv_ranking_sp": "# SP",
+        "municipio": "Município",
+        "porte_populacional": "Porte",
+        "populacao_estimada_2026": "Pop. 2026",
+        "ipv_score": "IPV (0–100)",
+        "ipv_faixa": "Prioridade",
+        "principal_gargalo": "Principal Gargalo",
+        "score_infraestrutura": "Infra.",
+        "score_fluxo_vacinal": "Fluxo",
+        "score_epidemiologico": "Epi.",
+        "score_sociofiscal": "Sociofisc.",
+        "doses_por_1000_hab": "Doses/1k",
+        "hab_por_ubs": "Hab./UBS",
+        "investimento_saude_per_capita": "Saúde/hab (R$)",
+    }
+    st.dataframe(top20[cols_ipv].rename(columns=rename_ipv), width="stretch", hide_index=True)
+
+    # Atalho direto para abrir uma cidade do Top 20 na Análise Municipal
+    jc1, jc2 = st.columns([2.2, 1.0])
+    with jc1:
+        quick_city = st.selectbox(
+            "Inspecionar um município do Top 20 no mapa detalhado (Voronoi, UBS & Gemini):",
+            options=top20["municipio"].tolist(),
+        )
+    with jc2:
+        st.write("")
+        st.write("")
+        st.button(
+            "🗺️ Abrir Análise Municipal",
+            type="primary",
+            width="stretch",
+            on_click=navigate_to,
+            args=("🗺️ Análise Municipal Detalhada", quick_city),
+        )
+
+    render_ipv_sensitivity_section(filtered_df, tier_filter)
+
+    st.divider()
+
+    # Top 10 vs Bottom 10 no indicador escolhido + Matriz de Correlação
+    st.subheader(f"📊 Extremos no Indicador Selecionado ({m_label}) — {tier_filter}")
+    valid_m = filtered_df.dropna(subset=[m_col])
+    ext_cols = list(dict.fromkeys(["municipio", "populacao_estimada_2026", "total_ubs_cnes", m_col, "ipv_score"]))
+    ext_rename = {
+        "municipio": "Município",
+        "populacao_estimada_2026": "Pop. 2026",
+        "total_ubs_cnes": "UBS",
+        "ipv_score": "IPV (0–100)",
+        m_col: m_label,
+    }
+    r1, r2 = st.columns(2, gap="large")
+    with r1:
+        st.markdown(f"**Top 10 Maiores — {m_label}**")
+        t10 = valid_m.nlargest(10, m_col)[ext_cols].rename(columns=ext_rename)
+        st.dataframe(t10, width="stretch", hide_index=True)
+    with r2:
+        st.markdown(f"**Top 10 Menores — {m_label}**")
+        b10 = valid_m.nsmallest(10, m_col)[ext_cols].rename(columns=ext_rename)
+        st.dataframe(b10, width="stretch", hide_index=True)
+
+    st.divider()
+    st.subheader("🔬 Matriz de Correlações Estatísticas (Spearman)")
+    st.caption(
+        "Correlação de Spearman (robusta a outliers como Borá) sobre todos os municípios do recorte selecionado."
+    )
+    st.plotly_chart(create_correlation_heatmap(filtered_df), width="stretch")
+
+    # Ajuste ANS — População Exclusivamente SUS-Dependente
+    if "hab_sus_por_ubs" in municipios_df.columns and "cobertura_privada_ans_pct" in municipios_df.columns:
+        st.divider()
+        st.subheader("🛡️ População Exclusivamente SUS-Dependente (Ajuste ANS — Set/2026)")
+        st.caption(
+            "Filtra exclusivamente beneficiários de planos **Médico-Hospitalares** (Dados Abertos ANS) para separar "
+            "sobrecarga aparente em cidades ricas (alta saúde suplementar) da sobrecarga real sobre o SUS."
+        )
+        pop_tot_sp = float(municipios_df["populacao_estimada_2026"].sum())
+        benef_tot_sp = float(municipios_df["beneficiarios_ans_med"].sum())
+        sus_tot_sp = float(municipios_df["populacao_sus_dependente"].sum())
+        n_over_bruto = int((municipios_df["hab_por_ubs"] > 12_000).sum())
+        n_over_sus = int((municipios_df["hab_sus_por_ubs"] > 12_000).sum())
+
+        ac1, ac2, ac3, ac4 = st.columns(4)
+        with ac1:
+            st.metric("Beneficiários ANS (SP)", f"{benef_tot_sp/1e6:.2f} mi", delta=f"{benef_tot_sp/pop_tot_sp*100:.1f}% da pop. SP", delta_color="off")
+        with ac2:
+            st.metric("Pop. Exclusivamente SUS", f"{sus_tot_sp/1e6:.2f} mi", delta=f"{sus_tot_sp/pop_tot_sp*100:.1f}% sem plano médico", delta_color="off")
+        with ac3:
+            st.metric("Cidades > 12k hab./UBS (Bruto)", fmt_int(n_over_bruto), delta="População total / UBS", delta_color="off")
+        with ac4:
+            st.metric("Cidades > 12k SUS-dep./UBS", fmt_int(n_over_sus), delta=f"{n_over_sus - n_over_bruto} após ajuste ANS", delta_color="inverse")
+
+        st.plotly_chart(create_ans_sus_comparison_chart(municipios_df, top_n=15), width="stretch")
+
+    # Autocorrelação Espacial Formal (Moran's I Global + LISA Local)
+    st.divider()
+    st.subheader("🧭 Autocorrelação Espacial Formal (Moran's I Global & Clusters LISA)")
+    st.caption(
+        "Estatística espacial em SIRGAS 2000 (EPSG:31983) com matriz de vizinhança Queen padronizada por linha "
+        "(Ilhabela conectada ao vizinho mais próximo), 999 permutações condicionais (Anselin, 1995) e opção de ajuste FDR."
+    )
+    lc1, lc2 = st.columns([2.0, 1.0])
+    with lc1:
+        lisa_metric_map = {
+            "🏥 Pressão Bruta (Hab. / UBS)": ("hab_por_ubs", "Habitantes / UBS"),
+            "🛡️ Pressão Real SUS (Hab. SUS-dep. / UBS)": ("hab_sus_por_ubs", "Hab. SUS-dep. / UBS"),
+            "🎯 Índice de Prioridade Vacinal (IPV 0–100)": ("ipv_score", "IPV (0–100)"),
+            "💉 Ritmo Vacinal (Doses / 1.000 hab.)": ("doses_por_1000_hab", "Doses / 1.000 hab."),
+            "🦠 Incidência SRAG 2026 (/ 100k hab.)": ("srag_por_100k_hab", "SRAG / 100k hab."),
+            "🦟 Incidência Dengue 2026 (/ 100k hab.)": ("dengue_por_100k_hab", "Dengue / 100k hab."),
+        }
+        lisa_metric_map = {k: v for k, v in lisa_metric_map.items() if v[0] in municipios_df.columns}
+        sel_lisa_key = st.selectbox("Variável para Análise LISA (645 municípios):", list(lisa_metric_map.keys()), key="sp_lisa_metric")
+        l_col, l_label = lisa_metric_map[sel_lisa_key]
+    with lc2:
+        st.write("")
+        use_fdr_sp = st.checkbox("Aplicar ajuste Benjamini-Hochberg (FDR)", value=False, key="sp_lisa_fdr")
+
+    sp_merged_lisa, sp_lisa_res = load_sp_moran_lisa(l_col, permutations=999)
+    counts_active = sp_lisa_res.cluster_counts_fdr if use_fdr_sp else sp_lisa_res.cluster_counts
+
+    lm1, lm2, lm3, lm4, lm5 = st.columns(5)
+    with lm1:
+        st.metric("Moran's I Global", f"{sp_lisa_res.moran_i:+.4f}", delta=f"E[I] = {sp_lisa_res.expected_i:.4f}", delta_color="off")
+    with lm2:
+        st.metric("z-score (999 perm.)", f"{sp_lisa_res.z_score:+.2f}", delta=f"p = {sp_lisa_res.p_value_perm:.4f}", delta_color="off")
+    with lm3:
+        st.metric("Hotspots (Alto-Alto)", fmt_int(counts_active.get("Alto-Alto (Hotspot)", 0)), delta="Cluster crítico", delta_color="off")
+    with lm4:
+        st.metric("Coldspots (Baixo-Baixo)", fmt_int(counts_active.get("Baixo-Baixo (Coldspot)", 0)), delta="Cluster baixo", delta_color="off")
+    with lm5:
+        n_outliers = counts_active.get("Alto-Baixo (Outlier Alto)", 0) + counts_active.get("Baixo-Alto (Outlier Baixo)", 0)
+        st.metric("Outliers Espaciais", fmt_int(n_outliers), delta=f"Média {sp_lisa_res.mean_neighbors:.1f} vizinhos", delta_color="off")
+
+    st.info(sp_lisa_res.interpretation_pt())
+
+    lmap_c, lscat_c = st.columns([1.2, 1.0], gap="medium")
+    with lmap_c:
+        st.plotly_chart(
+            create_lisa_cluster_map(
+                gdf=sp_merged_lisa,
+                lisa_df=sp_lisa_res.results_df,
+                id_col="codigo_ibge",
+                name_col="municipio",
+                metric_col=l_col,
+                metric_label=l_label,
+                title=f"Mapa de Clusters LISA (SP — 645 Municípios) — {l_label}",
+                use_fdr=use_fdr_sp,
+                simplify_tol=0.004,
+            ),
+            width="stretch",
+        )
+    with lscat_c:
+        st.plotly_chart(
+            create_moran_scatter_plot(
+                gdf=sp_merged_lisa,
+                lisa_df=sp_lisa_res.results_df,
+                name_col="municipio",
+                metric_label=l_label,
+                moran_i=sp_lisa_res.moran_i,
+                z_score=sp_lisa_res.z_score,
+                p_val=sp_lisa_res.p_value_perm,
+                use_fdr=use_fdr_sp,
+            ),
+            width="stretch",
+        )
+
+    c_col_name = "lisa_cluster_fdr" if use_fdr_sp else "lisa_cluster"
+    p_col_name = "p_fdr" if use_fdr_sp else "p_sim"
+    hh_mask = sp_lisa_res.results_df[c_col_name] == "Alto-Alto (Hotspot)"
+    if hh_mask.any():
+        with st.expander(f"🔴 Ver municípios em Hotspots Alto-Alto ({int(hh_mask.sum())} municípios)"):
+            hh_tbl = sp_merged_lisa.loc[hh_mask, ["municipio", "porte_populacional", "populacao_estimada_2026", l_col, "ipv_score"]].copy()
+            hh_tbl["local_i"] = sp_lisa_res.results_df.loc[hh_mask, "local_i"].values
+            hh_tbl["p_val"] = sp_lisa_res.results_df.loc[hh_mask, p_col_name].values
+            st.dataframe(
+                hh_tbl.sort_values(l_col, ascending=False).rename(
+                    columns={
+                        "municipio": "Município",
+                        "porte_populacional": "Porte",
+                        "populacao_estimada_2026": "Pop. 2026",
+                        l_col: l_label,
+                        "ipv_score": "IPV (0–100)",
+                        "local_i": "Moran Local (Iᵢ)",
+                        "p_val": "p-valor",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+
+
+# =============================================================================
+# PÁGINA 3: ANÁLISE MUNICIPAL DETALHADA (VORONOI, POSTOS, SICONFI, 15 VPDs, GEMINI)
+# =============================================================================
+def render_city_detail_page(
+    municipios_df: pd.DataFrame,
+    ubs_df: pd.DataFrame,
+    vaccines_df: pd.DataFrame,
+    ubs_vaccines_df: pd.DataFrame,
+    geometries_gdf,
+    pni_period_label: str,
+    selected_city_name: str,
+    api_key_input: str,
+    selected_model: str,
+) -> None:
+    city_row = municipios_df[municipios_df["municipio"] == selected_city_name].iloc[0]
+    codigo_ibge = int(city_row["codigo_ibge"])
+    codigo_ibge_6 = int(city_row["codigo_ibge_6"])
+
+    city_geom = geometries_gdf[geometries_gdf["codigo_ibge"] == codigo_ibge]
+    city_ubs = ubs_df[ubs_df["codigo_ibge_6"] == codigo_ibge_6].copy()
+    city_vaccines = vaccines_df[vaccines_df["codigo_ibge_6"] == codigo_ibge_6].copy()
+    city_ubs_vac = ubs_vaccines_df[ubs_vaccines_df["codigo_ibge_6"] == codigo_ibge_6].copy()
+
+    spatial = analyze_city_spatial(
+        city_gdf_wgs84=city_geom,
+        city_ubs_df=city_ubs,
+        population=float(city_row["populacao_estimada_2026"]),
+    )
+    peers_df = find_similar_cities(municipios_df, codigo_ibge=codigo_ibge, top_k=5)
+
+    state_medians = compute_state_medians(municipios_df)
+
+    # Cabeçalho + Badge de IPV
+    faixa = str(city_row.get("ipv_faixa", "Moderada"))
+    faixa_color = {"Crítica": "#DC2626", "Alta": "#EA580C", "Moderada": "#D97706", "Controlada": "#059669"}.get(faixa, "#334155")
+
+    st.title(f"🗺️ {selected_city_name} — Diagnóstico Municipal")
+    st.markdown(
+        f"Código IBGE: **{codigo_ibge}** | Porte: **{city_row.get('porte_populacional', '')}** | "
+        f"Região Imediata: **{city_row.get('regiao_imediata', '')}** &nbsp;&nbsp;"
+        f"<span class='crit-badge' style='background:{faixa_color};'>IPV {city_row['ipv_score']:.1f}/100 ({faixa} • #{int(city_row['ipv_ranking_sp'])}/645)</span>",
+        unsafe_allow_html=True,
+    )
+
+    st.write("")
+    k1, k2, k3, k4, k5 = st.columns(5)
+    with k1:
+        st.metric(
+            "População Est. 2026",
+            fmt_int(city_row["populacao_estimada_2026"]),
+            delta=f"Censo 2022: {fmt_int(city_row['populacao_censo_2022'])}",
+            delta_color="off",
+        )
+    with k2:
+        st.metric(
+            "UBS / Postos SUS",
+            fmt_int(spatial.ubs_total_cnes),
+            delta=f"{spatial.ubs_night_shift_count} turno noturno/24h",
+            delta_color="normal" if spatial.ubs_night_shift_count > 0 else "off",
+        )
+    with k3:
+        hab_sus_val = city_row.get("hab_sus_por_ubs")
+        ans_cov_val = city_row.get("cobertura_privada_ans_pct")
+        k3_delta = (
+            f"SUS-dep: {fmt_int(hab_sus_val)} ({ans_cov_val:.0f}% ANS)"
+            if pd.notna(hab_sus_val) and pd.notna(ans_cov_val)
+            else f"Mediana SP: {fmt_int(state_medians['hab_por_ubs'])}"
+        )
+        st.metric(
+            "Habitantes / UBS",
+            fmt_int(spatial.hab_per_ubs) if spatial.hab_per_ubs else "—",
+            delta=k3_delta,
+            delta_color="off",
+        )
+    with k4:
+        diff_rate = float(city_row["doses_por_1000_hab"]) - state_medians["doses_por_1000_hab"]
+        st.metric(
+            f"Ritmo PNI ({pni_period_label})",
+            f"{fmt_num(city_row['doses_por_1000_hab'], 1)} / 1k",
+            delta=f"{diff_rate:+.1f} vs. mediana SP",
+        )
+    with k5:
+        saude_pc = city_row.get("investimento_saude_per_capita")
+        ano_sic = city_row.get("ano_siconfi")
+        st.metric(
+            f"Saúde per capita ({int(ano_sic) if pd.notna(ano_sic) else 'SICONFI'})",
+            fmt_brl(saude_pc),
+            delta=f"IDHM: {fmt_num(city_row.get('idhm_2010'), 3)}",
+            delta_color="off",
+        )
+
+    st.write("")
+
+    tab_geo, tab_hist, tab_fiscal, tab_epi, tab_bench, tab_ai = st.tabs(
+        [
+            "🗺️ Mapa, Voronoi & Postos (UBS)",
+            "📈 Histórico (2020–2026)",
+            "💰 Investimento & Socioeconômico",
+            "🦠 Vigilância (15 Doenças)",
+            "📊 Benchmark (Cidades Similares)",
+            "🤖 Plano de Ação (Gemini AI)",
+        ]
+    )
+
+    # -------------------------------------------------------------------------
+    # TAB 1: MAPA INTERATIVO, VORONOI, CONVEX HULL & VACINAS POR POSTO (UBS)
+    # -------------------------------------------------------------------------
+    with tab_geo:
+        col_map, col_stats = st.columns([2.2, 1.0], gap="large")
+        with col_map:
+            st.subheader("Cobertura Territorial das UBS (Voronoi & Fecho Convexo)")
+            folium_map = create_city_folium_map(selected_city_name, spatial)
+            st_folium(folium_map, width=None, height=520, returned_objects=[])
+            st.caption(
+                "🟢 Verde: UBS com turno noturno/24h | 🔵 Azul: UBS diurna | "
+                "Clique em qualquer UBS para ver doses e principais vacinas. Polígonos vermelhos = maiores células de Voronoi (vazios assistenciais)."
+            )
+
+        with col_stats:
+            st.subheader("Métricas Espaciais (SIRGAS 2000)")
+            st.metric("Área Territorial", f"{fmt_num(spatial.city_area_km2, 1)} km²")
+            st.metric(
+                "Cobertura do Fecho Convexo",
+                f"{fmt_num(spatial.convex_hull_coverage_pct, 1)}%"
+                if spatial.convex_hull_coverage_pct is not None
+                else "N/A (< 3 UBS)",
+                delta=f"{fmt_num(spatial.convex_hull_area_km2, 1)} km²"
+                if spatial.convex_hull_area_km2 is not None
+                else None,
+                delta_color="off",
+            )
+            st.metric(
+                "Distância Máxima até UBS",
+                f"{fmt_num(spatial.max_territory_dist_to_ubs_km, 1)} km"
+                if spatial.max_territory_dist_to_ubs_km is not None
+                else "—",
+            )
+            st.metric(
+                "Área Média / Máx. Voronoi",
+                f"{fmt_num(spatial.voronoi_mean_area_km2, 1)} km²"
+                if spatial.voronoi_mean_area_km2 is not None
+                else "N/A (< 4 UBS)",
+                delta=f"Máx: {fmt_num(spatial.voronoi_max_area_km2, 1)} km² | CV: {fmt_num(spatial.voronoi_cv, 2)}"
+                if spatial.voronoi_max_area_km2 is not None
+                else None,
+                delta_color="off",
+            )
+            st.metric(
+                "Distância Média entre UBS Vizinhas",
+                f"{fmt_num(spatial.avg_nearest_ubs_dist_km, 2)} km"
+                if spatial.avg_nearest_ubs_dist_km is not None
+                else "—",
+            )
+
+            for note in spatial.notes:
+                st.info(note)
+
+        st.divider()
+        st.subheader(f"💉 Vacinas Aplicadas por Posto / UBS em {selected_city_name} ({pni_period_label})")
+
+        if not city_ubs.empty and "doses_aplicadas_mes" in city_ubs.columns:
+            col_u1, col_u2 = st.columns([1.15, 1.0], gap="large")
+            with col_u1:
+                fig_workload = create_ubs_workload_chart(city_ubs, selected_city_name, top_n=15)
+                st.plotly_chart(fig_workload, width="stretch")
+
+            with col_u2:
+                ubs_sorted = city_ubs.sort_values("doses_aplicadas_mes", ascending=False).reset_index(drop=True)
+                ubs_options = [
+                    f"{r['nome_fantasia']} (CNES {r['codigo_cnes']} — {fmt_int(r['doses_aplicadas_mes'])} doses)"
+                    for _, r in ubs_sorted.iterrows()
+                ]
+                sel_ubs_label = st.selectbox(
+                    "Inspecione as vacinas aplicadas em uma UBS específica:",
+                    options=ubs_options,
+                    key=f"sel_ubs_{codigo_ibge}",
+                )
+                sel_idx = ubs_options.index(sel_ubs_label)
+                sel_ubs_row = ubs_sorted.iloc[sel_idx]
+                sel_cnes = str(sel_ubs_row["codigo_cnes"]).zfill(7)
+
+                this_ubs_vacs = city_ubs_vac[city_ubs_vac["codigo_cnes"].str.zfill(7) == sel_cnes]
+                if not this_ubs_vacs.empty:
+                    fig_ubs_v = create_ubs_vaccines_chart(this_ubs_vacs, str(sel_ubs_row["nome_fantasia"]))
+                    st.plotly_chart(fig_ubs_v, width="stretch")
+                else:
+                    st.info(
+                        f"A unidade **{sel_ubs_row['nome_fantasia']}** não registrou doses no PNI em {pni_period_label}."
+                    )
+
+        with st.expander(f"📋 Lista completa de UBS / Postos SUS em {selected_city_name} ({len(city_ubs)} unidades)"):
+            if not city_ubs.empty:
+                cols_ubs = [
+                    c
+                    for c in [
+                        "codigo_cnes",
+                        "nome_fantasia",
+                        "tipo_unidade",
+                        "bairro",
+                        "doses_aplicadas_mes",
+                        "top_vacinas_resumo",
+                        "turno_atendimento",
+                        "atende_noite",
+                    ]
+                    if c in city_ubs.columns
+                ]
+                display_ubs = (
+                    city_ubs.sort_values("doses_aplicadas_mes", ascending=False)[cols_ubs]
+                    if "doses_aplicadas_mes" in city_ubs.columns
+                    else city_ubs[cols_ubs]
+                ).rename(
+                    columns={
+                        "codigo_cnes": "CNES",
+                        "nome_fantasia": "Unidade",
+                        "tipo_unidade": "Tipo",
+                        "bairro": "Bairro",
+                        "doses_aplicadas_mes": f"Doses ({pni_period_label})",
+                        "top_vacinas_resumo": "Principais Vacinas no Posto",
+                        "turno_atendimento": "Turno",
+                        "atende_noite": "Noturno/24h",
+                    }
+                )
+                st.dataframe(display_ubs, width="stretch", hide_index=True)
+            else:
+                st.warning("Nenhuma UBS encontrada no CNES para este município.")
+
+    # -------------------------------------------------------------------------
+    # TAB 2: FINANÇAS PÚBLICAS (SICONFI) & SOCIOECONÔMICO
+    # -------------------------------------------------------------------------
+    with tab_fiscal:
+        st.subheader("Eficiência Fiscal e Perfil Socioeconômico")
+        f1, f2, f3, f4 = st.columns(4)
+        with f1:
+            st.metric(
+                "Investimento em Saúde / hab.",
+                fmt_brl(city_row.get("investimento_saude_per_capita")),
+                delta=f"{fmt_num(city_row.get('pct_orcamento_saude'), 1)}% do orçamento"
+                if pd.notna(city_row.get("pct_orcamento_saude"))
+                else None,
+                delta_color="off",
+            )
+        with f2:
+            st.metric(
+                "Atenção Básica (10.301) / hab.",
+                fmt_brl(city_row.get("investimento_atencao_basica_per_capita")),
+                delta="Subfunção primária SUS",
+                delta_color="off",
+            )
+        with f3:
+            st.metric(
+                "Investimento em Educação / hab.",
+                fmt_brl(city_row.get("investimento_educacao_per_capita")),
+                delta=f"{fmt_num(city_row.get('pct_orcamento_educacao'), 1)}% do orçamento"
+                if pd.notna(city_row.get("pct_orcamento_educacao"))
+                else None,
+                delta_color="off",
+            )
+        with f4:
+            st.metric(
+                "Alfabetização (Censo 2022)",
+                fmt_num(city_row.get("taxa_alfabetizacao_2022"), 2, "%"),
+                delta=f"IDHM (2010): {fmt_num(city_row.get('idhm_2010'), 3)} | PIB/hab: {fmt_brl(city_row.get('pib_per_capita_2023'))}",
+                delta_color="off",
+            )
+
+        if "investimento_saude_per_capita" in municipios_df.columns and municipios_df["investimento_saude_per_capita"].notna().any():
+            peer_ibges = peers_df["codigo_ibge"].astype(int).tolist() if not peers_df.empty else []
+            fig_eff = create_efficiency_quadrant_chart(municipios_df, codigo_ibge, peer_ibges)
+            st.plotly_chart(fig_eff, width="stretch")
+            st.caption(
+                "Quadrante superior esquerdo: **Alta eficiência relativa** (ritmo acima da mediana com menor gasto per capita). "
+                "Quadrante inferior direito: **Oportunidade de ganho operacional** (investimento acima da mediana, porém ritmo abaixo)."
+            )
+
+    # -------------------------------------------------------------------------
+    # TAB 3: VIGILÂNCIA EPIDEMIOLÓGICA (15 DOENÇAS IMUNOPREVENÍVEIS)
+    # -------------------------------------------------------------------------
+    with tab_epi:
+        st.subheader("Notificações de Doenças Imunopreveníveis (SIVEP-Gripe, SINAN e RIPSA)")
+        e1, e2, e3, e4, e5 = st.columns(5)
+        with e1:
+            st.metric(
+                "SRAG 2026 (Total)",
+                fmt_int(city_row.get("srag_total_2026", 0)),
+                delta=f"{fmt_num(city_row.get('srag_por_100k_hab', 0), 1)} / 100k hab.",
+                delta_color="off",
+            )
+        with e2:
+            st.metric(
+                "SRAG Influenza / COVID / VSR",
+                f"{fmt_int(city_row.get('srag_influenza_2026', 0))} / {fmt_int(city_row.get('srag_covid_2026', 0))} / {fmt_int(city_row.get('srag_vsr_2026', 0))}",
+                delta=f"Óbitos SRAG: {fmt_int(city_row.get('srag_obitos_2026', 0))}",
+                delta_color="off",
+            )
+        with e3:
+            st.metric(
+                "Dengue 2026 (SINAN)",
+                fmt_int(city_row.get("dengue_casos_2026", 0)),
+                delta=f"{fmt_num(city_row.get('dengue_por_100k_hab', 0), 1)} / 100k hab.",
+                delta_color="off",
+            )
+        with e4:
+            st.metric(
+                "Febre Amarela (2024–2026)",
+                f"{fmt_int(city_row.get('febre_amarela_humanos_24_26', 0))} hum.",
+                delta=f"{fmt_int(city_row.get('febre_amarela_epizootias_24_26', 0))} epizootias (primatas)",
+                delta_color="off",
+            )
+        with e5:
+            st.metric(
+                "Meningocócica (RIPSA 2025)",
+                fmt_int(city_row.get("meningococica_casos_2025", 0)),
+                delta=f"Não meningo.: {fmt_int(city_row.get('meningite_nao_meningo_casos_2025', 0))} casos",
+                delta_color="off",
+            )
+
+        e5_col, e6_col = st.columns(2)
+        with e5_col:
+            st.metric(
+                "Tuberculose (BCG — RIPSA 2024)",
+                f"{fmt_num(city_row.get('tuberculose_taxa_100k_2024', 0), 1)} / 100k",
+                delta="Taxa de incidência anual",
+                delta_color="off",
+            )
+        with e6_col:
+            st.metric(
+                "Hepatite B (RIPSA 2024)",
+                f"{fmt_num(city_row.get('hepatite_b_taxa_100k_2024', 0), 1)} / 100k",
+                delta=f"Sarampo: {fmt_int(city_row.get('sarampo_casos_2025', 0))} | Difteria: {fmt_int(city_row.get('difteria_casos_2025', 0))} | Tétano: {fmt_int(city_row.get('tetano_acidental_casos_2025', 0))}",
+                delta_color="off",
+            )
+
+        st.markdown(f"#### Painel Completo: Doenças Imunopreveníveis × Doses Aplicadas no Município ({pni_period_label})")
+
+        def _sum_vacs(prefixes: tuple[str, ...]) -> int:
+            if city_ubs_vac.empty:
+                return 0
+            mask = city_ubs_vac["vacina"].astype(str).str.upper().apply(
+                lambda x: any(p in x for p in prefixes)
+            )
+            return int(city_ubs_vac.loc[mask, "doses"].sum())
+
+        vpd_rows = [
+            {"Doença Imunoprevenível": "Influenza (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_influenza_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "INF3 / Influenza", "Doses no mês (PNI)": _sum_vacs(("INF",))},
+            {"Doença Imunoprevenível": "COVID-19 (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_covid_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "COVID-19", "Doses no mês (PNI)": _sum_vacs(("COV",))},
+            {"Doença Imunoprevenível": "VSR (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_vsr_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "VSR", "Doses no mês (PNI)": _sum_vacs(("VSR", "RSV"))},
+            {"Doença Imunoprevenível": "Dengue", "Notificações / Incidência": f"{fmt_int(city_row.get('dengue_casos_2026', 0))} casos ({fmt_num(city_row.get('dengue_por_100k_hab', 0), 1)}/100k)", "Fonte": "SINAN 2026", "Vacina(s) PNI": "DNG (Qdenga)", "Doses no mês (PNI)": _sum_vacs(("DNG", "DENG"))},
+            {"Doença Imunoprevenível": "Febre Amarela", "Notificações / Incidência": f"{fmt_int(city_row.get('febre_amarela_humanos_24_26', 0))} hum. / {fmt_int(city_row.get('febre_amarela_epizootias_24_26', 0))} epizootias", "Fonte": "MS (2024–2026)", "Vacina(s) PNI": "VFA", "Doses no mês (PNI)": _sum_vacs(("VFA",))},
+            {"Doença Imunoprevenível": "Doença Meningocócica", "Notificações / Incidência": f"{fmt_int(city_row.get('meningococica_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.13", "Vacina(s) PNI": "MenACWY / MenC", "Doses no mês (PNI)": _sum_vacs(("MEN",))},
+            {"Doença Imunoprevenível": "Meningite não meningocócica", "Notificações / Incidência": f"{fmt_int(city_row.get('meningite_nao_meningo_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.14", "Vacina(s) PNI": "VPC20 / VPC10 / Penta (Hib)", "Doses no mês (PNI)": _sum_vacs(("VPC", "PENTA", "HIB", "PNM"))},
+            {"Doença Imunoprevenível": "Tuberculose", "Notificações / Incidência": f"{fmt_num(city_row.get('tuberculose_taxa_100k_2024', 0), 2)} / 100k hab. (2024)", "Fonte": "RIPSA MRB.2.05", "Vacina(s) PNI": "BCG", "Doses no mês (PNI)": _sum_vacs(("BCG",))},
+            {"Doença Imunoprevenível": "Hepatite B", "Notificações / Incidência": f"{fmt_num(city_row.get('hepatite_b_taxa_100k_2024', 0), 2)} / 100k hab. (2024)", "Fonte": "RIPSA MRB.2.03", "Vacina(s) PNI": "HB / Penta", "Doses no mês (PNI)": _sum_vacs(("HB", "HEPB", "PENTA"))},
+            {"Doença Imunoprevenível": "Sarampo", "Notificações / Incidência": f"{fmt_int(city_row.get('sarampo_casos_2025', 0))} casos (2024)", "Fonte": "RIPSA MRB.1.01", "Vacina(s) PNI": "SCR / Tetra Viral", "Doses no mês (PNI)": _sum_vacs(("SCR", "TETRA"))},
+            {"Doença Imunoprevenível": "Rubéola", "Notificações / Incidência": f"{fmt_int(city_row.get('rubeola_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.02", "Vacina(s) PNI": "SCR / Tetra Viral", "Doses no mês (PNI)": _sum_vacs(("SCR", "TETRA"))},
+            {"Doença Imunoprevenível": "Difteria", "Notificações / Incidência": f"{fmt_int(city_row.get('difteria_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.04", "Vacina(s) PNI": "dT / dTpa / DTP / Penta", "Doses no mês (PNI)": _sum_vacs(("DT", "PENTA"))},
+            {"Doença Imunoprevenível": "Tétano Acidental", "Notificações / Incidência": f"{fmt_int(city_row.get('tetano_acidental_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.07", "Vacina(s) PNI": "dT / dTpa / DTP / Penta", "Doses no mês (PNI)": _sum_vacs(("DT", "PENTA"))},
+            {"Doença Imunoprevenível": "Tétano Neonatal", "Notificações / Incidência": f"{fmt_int(city_row.get('tetano_neonatal_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.06", "Vacina(s) PNI": "dTpa / dT", "Doses no mês (PNI)": _sum_vacs(("DT",))},
+            {"Doença Imunoprevenível": "Raiva Humana", "Notificações / Incidência": f"{fmt_int(city_row.get('raiva_humana_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.09", "Vacina(s) PNI": "Vero / Raiva", "Doses no mês (PNI)": _sum_vacs(("RAIVA", "VERO", "ARAB"))},
+        ]
+        st.dataframe(pd.DataFrame(vpd_rows), width="stretch", hide_index=True)
+
+        c_epi1, c_epi2 = st.columns(2)
+        with c_epi1:
+            fig_srag = create_epidemiological_comparison_chart(
+                city_row,
+                peers_df,
+                metric_col="srag_por_100k_hab",
+                title="Incidência de SRAG 2026 vs. Cidades Similares",
+                yaxis_label="Casos de SRAG / 100 mil hab.",
+                bar_color="#DC2626",
+            )
+            st.plotly_chart(fig_srag, width="stretch")
+        with c_epi2:
+            fig_deng = create_epidemiological_comparison_chart(
+                city_row,
+                peers_df,
+                metric_col="dengue_por_100k_hab",
+                title="Incidência de Dengue 2026 vs. Cidades Similares",
+                yaxis_label="Casos prováveis / 100 mil hab.",
+                bar_color="#EA580C",
+            )
+            st.plotly_chart(fig_deng, width="stretch")
+
+    # -------------------------------------------------------------------------
+    # TAB 4: BENCHMARK ENTRE CIDADES SIMILARES & MIX VACINAL (PNI)
+    # -------------------------------------------------------------------------
+    with tab_bench:
+        st.subheader("Comparação com os 5 Municípios Mais Similares de SP (kNN Multidimensional)")
+        st.caption(
+            "Similaridade calculada via `scikit-learn` (StandardScaler + NearestNeighbors) sobre população, "
+            "densidade demográfica, área, PIB per capita, IDHM, alfabetização e investimento em Saúde e Educação."
+        )
+
+        col_b1, col_b2 = st.columns([1.25, 1.0])
+        with col_b1:
+            fig_peers = create_peer_comparison_chart(city_row, peers_df, state_medians["doses_por_1000_hab"])
+            st.plotly_chart(fig_peers, width="stretch")
+        with col_b2:
+            if not city_vaccines.empty:
+                fig_vac = create_vaccines_chart(city_vaccines, selected_city_name)
+                st.plotly_chart(fig_vac, width="stretch")
+            else:
+                st.info("Sem registros detalhados de imunobiológicos no período para este município.")
+
+        saldo = int(city_row["saldo_fluxo_doses"])
+        m1, m2, m3, m4 = st.columns(4)
+        with m1:
+            st.metric("Doses Aplicadas no Município", fmt_int(city_row["doses_aplicadas_mes"]))
+        with m2:
+            st.metric("Doses Recebidas por Residentes", fmt_int(city_row["doses_residentes_mes"]))
+        with m3:
+            st.metric(
+                "Saldo de Fluxo (Local − Residentes)",
+                f"{saldo:+,}".replace(",", "."),
+                delta="Polo atrator" if saldo > 0 else ("Evasão p/ vizinhos" if saldo < 0 else "Equilibrado"),
+                delta_color="off",
+            )
+        with m4:
+            st.metric(
+                "Ranking Estadual de Fluxo",
+                f"#{int(city_row['ranking_sp_fluxo'])} / 645",
+                delta=f"{fmt_num(city_row['pct_doses_rotina'], 1)}% rotina PNI",
+                delta_color="off",
+            )
+
+        st.markdown("#### Tabela Comparativa de Pares Similares")
+        if not peers_df.empty:
+            cols_table = [
+                c
+                for c in [
+                    "municipio",
+                    "similaridade_pct",
+                    "ipv_score",
+                    "populacao_estimada_2026",
+                    "idhm_2010",
+                    "investimento_saude_per_capita",
+                    "total_ubs_cnes",
+                    "ubs_turno_noturno",
+                    "hab_por_ubs",
+                    "doses_por_1000_hab",
+                ]
+                if c in peers_df.columns
+            ]
+            rename_map = {
+                "municipio": "Município",
+                "similaridade_pct": "Similaridade (%)",
+                "ipv_score": "IPV",
+                "populacao_estimada_2026": "Pop. Est. 2026",
+                "idhm_2010": "IDHM",
+                "investimento_saude_per_capita": "Saúde/hab (R$)",
+                "total_ubs_cnes": "UBS",
+                "ubs_turno_noturno": "UBS Noturnas",
+                "hab_por_ubs": "Hab./UBS",
+                "doses_por_1000_hab": "Doses/1k hab.",
+            }
+            st.dataframe(peers_df[cols_table].rename(columns=rename_map), width="stretch", hide_index=True)
+
+    # -------------------------------------------------------------------------
+    # TAB 5: DIAGNÓSTICO (IPV + ALERTAS) & PLANO DE AÇÃO COM GOOGLE GEMINI
+    # -------------------------------------------------------------------------
+    with tab_ai:
+        st.subheader(f"Diagnóstico e Plano de Ação — {selected_city_name}")
+
+        col_ipv_chart, col_alerts = st.columns([1.05, 1.15], gap="large")
+        with col_ipv_chart:
+            st.plotly_chart(create_ipv_pillars_chart(city_row), width="stretch")
+            st.caption(
+                f"Principal gargalo identificado pelo IPV: **{city_row.get('principal_gargalo', '')}** "
+                f"(posição **#{int(city_row['ipv_ranking_sp'])}** de 645 em urgência estadual)."
+            )
+        with col_alerts:
+            st.markdown("#### Sinais Objetivos Detectados nos Dados")
+            alerts = build_deterministic_alerts(city_row, spatial, state_medians)
+            for level, msg in alerts:
+                if level == "error":
+                    st.error(msg)
+                elif level == "warning":
+                    st.warning(msg)
+                elif level == "success":
+                    st.success(msg)
+                else:
+                    st.info(msg)
+
+        st.divider()
+        st.markdown("#### Consultor Estratégico com Google Gemini AI (Saída Estruturada)")
         st.write(
-            "Outra alternativa, para atender a população que reside afastada dos centros urbanos, caso seja inviável a construção de novas UBS,"
-            " é a Unidade de Vacinação Móvel.")
+            "O modelo analisa em conjunto o IPV (0–100), demografia (IBGE), IDHM, alfabetização, investimento em "
+            "Saúde e Educação (SICONFI), geoprocessamento (Voronoi / Convex Hull / carga por UBS), 15 doenças "
+            "imunopreveníveis e benchmark com as 5 cidades mais similares."
+        )
+
+        payload = build_city_context_payload(
+            city_row=city_row,
+            spatial=spatial,
+            peers_df=peers_df,
+            top_vaccines_df=city_vaccines,
+            state_medians=state_medians,
+            pni_period_label=pni_period_label,
+        )
+
+        with st.expander("🔍 Inspecionar dados estruturados (JSON) enviados ao Gemini"):
+            st.json(payload)
+
+        cache_key = f"gemini_plan_{codigo_ibge}_{selected_model}"
+        col_btn1, col_btn2 = st.columns([1.2, 2.8])
+        with col_btn1:
+            run_gemini = st.button(
+                "✨ Gerar Plano de Ação com Gemini",
+                type="primary",
+                width="stretch",
+                disabled=not bool(api_key_input),
+            )
+        if not api_key_input:
+            with col_btn2:
+                st.info("Informe sua `GEMINI_API_KEY` na barra lateral (ou no `.env`) para gerar o plano com IA.")
+
+        if run_gemini:
+            with st.spinner(f"Consultando {selected_model} com os indicadores de {selected_city_name}..."):
+                try:
+                    plan = generate_gemini_action_plan(
+                        payload=payload,
+                        api_key=api_key_input,
+                        model_name=selected_model,
+                    )
+                    st.session_state[cache_key] = plan
+                except Exception as exc:
+                    st.error(f"Erro ao consultar a API do Gemini: {exc}")
+
+        plan: PlanoAcaoMunicipal | None = st.session_state.get(cache_key)
+        if plan is not None:
+            badge_colors = {
+                "Baixo": "#059669",
+                "Moderado": "#D97706",
+                "Alto": "#EA580C",
+                "Crítico": "#DC2626",
+            }
+            bg = badge_colors.get(plan.nivel_criticidade, "#334155")
+            st.markdown(
+                f"**Nível de Criticidade (Gemini):** "
+                f"<span class='crit-badge' style='background:{bg};'>{plan.nivel_criticidade}</span>",
+                unsafe_allow_html=True,
+            )
+
+            st.markdown("##### Resumo Executivo")
+            st.write(plan.resumo_executivo)
+
+            c_pf, c_ga = st.columns(2)
+            with c_pf:
+                st.markdown("##### ✅ Pontos Fortes")
+                for p in plan.pontos_fortes:
+                    st.markdown(f"- {p}")
+            with c_ga:
+                st.markdown("##### ⚠️ Gargalos Identificados")
+                for g in plan.gargalos_identificados:
+                    st.markdown(f"- {g}")
+
+            st.markdown("##### 🎯 Plano de Ação Priorizado")
+            for idx, acao in enumerate(plan.plano_de_acao, 1):
+                prio_icon = {"Alta": "🔴", "Média": "🟡", "Baixa": "🟢"}.get(acao.prioridade, "⚪")
+                with st.container(border=True):
+                    st.markdown(
+                        f"**{idx}. {acao.titulo}** &nbsp; `{prio_icon} Prioridade {acao.prioridade}` &nbsp; `{acao.horizonte}`"
+                    )
+                    st.write(acao.descricao)
+                    st.caption(f"📊 **Fundamento nos dados:** {acao.justificativa_dados}")
+                    st.caption(f"📈 **Impacto esperado:** {acao.impacto_esperado}")
+
+            st.markdown("##### 🏆 Insights do Benchmark")
+            st.info(plan.insights_benchmark)
+
+            render_faithfulness_audit(plan, payload)
+
+            md_report = format_plan_as_markdown(selected_city_name, plan, payload)
+            st.download_button(
+                label="📥 Baixar Plano de Ação (.md)",
+                data=md_report,
+                file_name=f"plano_vacinacao_{selected_city_name.lower().replace(' ', '_')}.md",
+                mime="text/markdown",
+            )
+
+    # -------------------------------------------------------------------------
+    # TAB 6: HISTÓRICO PARTICIONADO (2020–2026 — ANO/MÊS)
+    # -------------------------------------------------------------------------
+    with tab_hist:
+        st.subheader(f"📈 Série Histórica Particionada (2020–2026) — {selected_city_name}")
+        if not pni_history_exists():
+            st.info(
+                "Nenhuma partição histórica (ano/mês) encontrada ainda. "
+                "Execute `python scripts/build_pni_history.py` para gerar o histórico particionado 2020–2026."
+            )
+        else:
+            hist_mun_all = load_pni_hist_municipios()
+            hist_ubs_all = load_pni_hist_ubs()
+            hist_vac_mun_all = load_pni_hist_vacinas_mun()
+
+            hist_mun = hist_mun_all[hist_mun_all["codigo_ibge_6"] == codigo_ibge_6].sort_values(["ano", "mes"])
+            n_parts = len(hist_mun)
+            st.caption(
+                f"**{n_parts} partição(ões) ano/mês** carregada(s) em Parquet (`data/processed/pni_historico/`). "
+                "O painel atualiza automaticamente conforme novas partições são gravadas."
+            )
+
+            if hist_mun.empty:
+                st.warning("Sem registros históricos PNI para este município nas partições disponíveis.")
+            else:
+                latest = hist_mun.iloc[-1]
+                pct_sus = (latest["doses_sus"] / max(latest["doses_total"], 1)) * 100.0
+                pct_fds = (latest["doses_fim_de_semana"] / max(latest["doses_total"], 1)) * 100.0
+
+                h1, h2, h3, h4, h5 = st.columns(5)
+                with h1:
+                    st.metric("Participação SUS", f"{pct_sus:.1f}%", delta=f"Privado: {100-pct_sus:.1f}%", delta_color="off")
+                with h2:
+                    st.metric("Doses em Fim de Semana", f"{pct_fds:.1f}%", delta=f"{fmt_int(latest['doses_fim_de_semana'])} doses sáb/dom", delta_color="off")
+                with h3:
+                    st.metric("Gestantes / Puérperas", fmt_int(latest["doses_gestante_puerpera"]), delta=f"Ref. {int(latest['ano'])}/{int(latest['mes']):02d}", delta_color="off")
+                with h4:
+                    st.metric("Atraso Médio RNDS", f"{fmt_num(latest['atraso_medio_rnds_dias'], 1)} dias", delta="dt_entrada − dt_vacina", delta_color="off")
+                with h5:
+                    st.metric("D1 / D2-D3 / Reforço", f"{fmt_int(latest['doses_d1'])} / {fmt_int(latest['doses_d2_d3'])} / {fmt_int(latest['doses_reforco'])}", delta=f"Única: {fmt_int(latest['doses_unica'])}", delta_color="off")
+
+                hc1, hc2 = st.columns(2, gap="large")
+                with hc1:
+                    st.plotly_chart(create_city_history_timeline_chart(hist_mun, selected_city_name), width="stretch")
+                with hc2:
+                    st.plotly_chart(create_city_age_history_chart(hist_mun, selected_city_name), width="stretch")
+
+                # Evolução por Posto / UBS individual
+                st.divider()
+                st.markdown("#### 🏥 Evolução Histórica por Posto / UBS (2020–2026)")
+                hist_ubs_city = hist_ubs_all[hist_ubs_all["codigo_ibge_6"] == codigo_ibge_6].copy()
+                if not hist_ubs_city.empty and not city_ubs.empty:
+                    ubs_name_map = city_ubs.set_index("codigo_cnes")["nome_fantasia"].to_dict()
+                    ubs_totals = (
+                        hist_ubs_city.groupby("codigo_cnes", as_index=False)["doses_total"]
+                        .sum()
+                        .sort_values("doses_total", ascending=False)
+                    )
+                    ubs_totals["label"] = ubs_totals.apply(
+                        lambda r: f"{ubs_name_map.get(r['codigo_cnes'], 'Estabelecimento CNES ' + r['codigo_cnes'])} ({r['codigo_cnes']} — {fmt_int(r['doses_total'])} doses)",
+                        axis=1,
+                    )
+                    sel_hist_ubs = st.selectbox(
+                        "Escolha um posto/UBS para ver a curva histórica:",
+                        options=ubs_totals["label"].tolist(),
+                        key=f"hist_ubs_sel_{codigo_ibge}",
+                    )
+                    sel_hist_cnes = ubs_totals.loc[ubs_totals["label"] == sel_hist_ubs, "codigo_cnes"].iloc[0]
+                    sel_hist_name = ubs_name_map.get(sel_hist_cnes, f"CNES {sel_hist_cnes}")
+                    sub_ubs_hist = hist_ubs_city[hist_ubs_city["codigo_cnes"] == sel_hist_cnes]
+                    st.plotly_chart(create_ubs_history_chart(sub_ubs_hist, sel_hist_name), width="stretch")
+
+                # Evolução de uma vacina específica no município
+                hist_vac_city = hist_vac_mun_all[hist_vac_mun_all["codigo_ibge_6"] == codigo_ibge_6].copy()
+                if not hist_vac_city.empty:
+                    top_v_list = (
+                        hist_vac_city.groupby("vacina")["doses"].sum().sort_values(ascending=False).index.tolist()
+                    )
+                    sel_v_hist = st.selectbox(
+                        "Acompanhe a evolução de uma vacina específica no município:",
+                        options=top_v_list,
+                        key=f"hist_vac_sel_{codigo_ibge}",
+                    )
+                    sub_v = hist_vac_city[hist_vac_city["vacina"] == sel_v_hist].sort_values(["ano", "mes"]).copy()
+                    sub_v["periodo"] = sub_v["ano"].astype(str) + "-" + sub_v["mes"].astype(int).astype(str).str.zfill(2)
+                    import plotly.graph_objects as go
+
+                    fig_vh = go.Figure(
+                        data=[
+                            go.Bar(
+                                x=sub_v["periodo"],
+                                y=sub_v["doses"],
+                                marker_color="#0284C7",
+                                text=[f"{int(v):,}" for v in sub_v["doses"]],
+                                textposition="outside",
+                            )
+                        ]
+                    )
+                    fig_vh.update_layout(
+                        title=f"Evolução da Vacina {sel_v_hist} em {selected_city_name}",
+                        xaxis_title="Competência (Ano-Mês)",
+                        yaxis_title="Doses aplicadas",
+                        template="plotly_white",
+                        height=330,
+                        margin=dict(t=50, b=35, l=40, r=20),
+                    )
+                    st.plotly_chart(fig_vh, width="stretch")
 
 
-    elif area_eixo <= 0.09:
-        st.write("As Unidades Básicas de Saúde desta cidade estão muito próximas, dessa forma elas não conseguiriam atender toda a população da região.")
-        st.write("\n")
-        st.write("Outra alternativa, para atender a população que reside afastada dos centros urbanos, caso seja inviável a construção de novas UBS,"
-                 " é a Unidade de Vacinação Móvel.")
+# =============================================================================
+# PÁGINA 4: CAPITAL SP — ANÁLISE INTRA-MUNICIPAL DOS 96 DISTRITOS
+# =============================================================================
+def render_capital_districts_page(
+    ubs_vaccines_df: pd.DataFrame,
+    pni_period_label: str,
+) -> None:
+    st.title("🏙️ Capital de São Paulo — Análise dos 96 Distritos")
+    st.caption(
+        f"Zoom intra-municipal cruzando população do Censo IBGE 2022 (escalada p/ Est. 2026), "
+        f"polígonos oficiais do GeoSampa, 492 UBS SUS (coordenadas refinadas via GeoSampa WFS) e doses PNI ({pni_period_label})."
+    )
 
-    elif area_eixo >= 1:
-        st.write("A distribuição de Unidades Básicas de Sáude é boa, mas poderia estar melhor.")
+    if not capital_data_exists():
+        st.error(
+            "Os dados dos 96 distritos da Capital ainda não foram gerados. "
+            "Execute `python scripts/build_capital_districts.py` no terminal."
+        )
+        return
+
+    dist_df = load_capital_districts()
+    dist_gdf = load_capital_districts_geo()
+    cap_ubs_df = load_capital_ubs()
+    cap_ubs_vac = ubs_vaccines_df[ubs_vaccines_df["codigo_ibge_6"] == 355030].copy()
+
+    # KPIs executivos da Capital
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        st.metric("Distritos (GeoSampa)", fmt_int(len(dist_df)), delta="32 Subprefeituras • 5 Zonas", delta_color="off")
+    with c2:
+        st.metric("População Est. 2026", f"{dist_df['populacao_estimada_2026'].sum()/1e6:.2f} mi", delta="Censo 2022: 11,45 mi", delta_color="off")
+    with c3:
+        st.metric("UBS SUS Alocadas", fmt_int(len(cap_ubs_df)), delta=f"{fmt_int(cap_ubs_df['atende_noite'].sum())} noturnas/24h", delta_color="off")
+    with c4:
+        n_zero = int((dist_df["total_ubs"] == 0).sum())
+        st.metric("Distritos sem UBS SUS", fmt_int(n_zero), delta="República, Liberdade e Consolação" if n_zero == 3 else None, delta_color="off")
+    with c5:
+        n_over30 = int((dist_df["hab_por_ubs"] > 30_000).sum())
+        st.metric("Distritos > 30k hab./UBS", fmt_int(n_over30), delta=f"Mediana: {fmt_int(dist_df['hab_por_ubs'].median())} hab./UBS", delta_color="off")
+
+    st.write("")
+
+    # Controles do mapa e filtros
+    f1, f2, f3 = st.columns([1.3, 1.0, 1.1])
+    with f1:
+        cap_metrics = {
+            "🎯 Prioridade de Investimento (Score 0–100)": ("score_prioridade", "Prioridade Distrital (0–100)"),
+            "🧭 Acessibilidade E2SFCA — IBGE 2022 (UBS / 10k hab.)": ("e2sfca_score", "E2SFCA (UBS / 10k hab.)"),
+            "🛡️ E2SFCA SUS-Dependente — ANS (UBS / 10k SUS)": ("e2sfca_score_sus", "E2SFCA SUS (UBS / 10k SUS)"),
+            "📏 Distância Média do Morador à UBS (km)": ("dist_media_ubs_km", "Distância Média à UBS (km)"),
+            "🏥 Pressão Populacional Bruta (Habitantes / UBS)": ("hab_por_ubs", "Habitantes / UBS"),
+            "💉 Ritmo Vacinal (Doses / 1.000 hab.)": ("doses_por_1000_hab", "Doses / 1.000 hab."),
+            "⚡ Carga por Posto (Doses / UBS Ativa)": ("doses_por_ubs", "Doses / UBS Ativa"),
+            "👥 Densidade Demográfica (hab./km²)": ("densidade_demografica", "Hab. / km²"),
+        }
+        cap_metrics = {k: v for k, v in cap_metrics.items() if v[0] in dist_df.columns}
+        chosen_cap_m = st.selectbox("Indicador no Mapa dos 96 Distritos:", list(cap_metrics.keys()))
+        cm_col, cm_label = cap_metrics[chosen_cap_m]
+
+    with f2:
+        zonas_list = ["Todas as 5 Zonas", "Zona Leste", "Zona Sul", "Zona Norte", "Zona Oeste", "Centro"]
+        selected_zona = st.selectbox("Filtrar por Zona:", zonas_list)
+
+    filtered_dist = dist_df if selected_zona == "Todas as 5 Zonas" else dist_df[dist_df["zona"] == selected_zona].copy()
+    filtered_gdf = dist_gdf if selected_zona == "Todas as 5 Zonas" else dist_gdf[dist_gdf["zona"] == selected_zona].copy()
+    filtered_ubs = cap_ubs_df if selected_zona == "Todas as 5 Zonas" else cap_ubs_df[cap_ubs_df["zona"] == selected_zona].copy()
+
+    with f3:
+        dist_names_sorted = sorted(filtered_dist["distrito"].tolist())
+        highlight_opt = st.selectbox("Dar zoom / destacar um distrito:", ["Visão geral"] + dist_names_sorted)
+        highlight_dist = None if highlight_opt == "Visão geral" else highlight_opt
+
+    # Mapa Folium dos 96 distritos + UBS
+    st.subheader(f"Mapa Interativo da Capital — {cm_label}")
+    cap_map = create_capital_districts_folium_map(
+        distritos_gdf=filtered_gdf,
+        ubs_capital_df=filtered_ubs,
+        metric_col=cm_col,
+        metric_label=cm_label,
+        highlight_district=highlight_dist,
+    )
+    st_folium(cap_map, width=None, height=560, returned_objects=[])
+    st.caption(
+        "🟢 Verde: UBS turno noturno/24h | 🔵 Azul: UBS diurna | Vinho escuro (em Hab./UBS): distritos sem nenhuma UBS SUS. "
+        "Passe o mouse sobre qualquer distrito ou clique em uma UBS para ver doses e vacinas aplicadas."
+    )
+
+    st.divider()
+
+    # Gráficos analíticos: 5 Zonas + Dispersão de Sobrecarga
+    g1, g2 = st.columns([1.0, 1.2], gap="large")
+    with g1:
+        st.plotly_chart(create_capital_zones_chart(dist_df), width="stretch")
+    with g2:
+        st.plotly_chart(create_capital_overload_scatter(filtered_dist), width="stretch")
+
+    st.info(
+        "**Leitura Estratégica da Capital:** As Zonas Leste e Sul concentram a maior rede de UBS (~22k–23k hab./UBS) "
+        "e atingem os maiores ritmos vacinais no SUS (51,8–55,8 doses/1k hab.). Já distritos no Centro (República, Liberdade, "
+        "Consolação com 0 UBS SUS), Zona Oeste (Pinheiros, Jardim Paulista) e bolsões como Santana, Tatuapé, Vila Mariana e Perus "
+        "apresentam altíssima razão habitantes/UBS — onde os poucos postos existentes operam sob carga intensa (ex.: UBS Nossa Senhora do Brasil com >4.000 doses/mês)."
+    )
+
+    st.divider()
+
+    # Ranking dos distritos + Raio-X individual do distrito
+    st.subheader(f"🎯 Ranking dos Distritos — {selected_zona}")
+    cols_d = [
+        "ranking_prioridade",
+        "distrito",
+        "zona",
+        "subprefeitura",
+        "populacao_estimada_2026",
+        "densidade_demografica",
+        "total_ubs",
+        "ubs_turno_noturno",
+        "hab_por_ubs",
+        "doses_aplicadas_mes",
+        "doses_por_1000_hab",
+        "doses_por_ubs",
+        "score_prioridade",
+        "faixa_prioridade",
+    ]
+    rename_d = {
+        "ranking_prioridade": "# Capital",
+        "distrito": "Distrito",
+        "zona": "Zona",
+        "subprefeitura": "Subprefeitura",
+        "populacao_estimada_2026": "Pop. Est. 2026",
+        "densidade_demografica": "Hab./km²",
+        "total_ubs": "UBS",
+        "ubs_turno_noturno": "Noturnas",
+        "hab_por_ubs": "Hab./UBS",
+        "doses_aplicadas_mes": f"Doses ({pni_period_label})",
+        "doses_por_1000_hab": "Doses/1k",
+        "doses_por_ubs": "Doses/UBS",
+        "score_prioridade": "Score (0–100)",
+        "faixa_prioridade": "Prioridade",
+    }
+    st.dataframe(
+        filtered_dist.sort_values("score_prioridade", ascending=False)[cols_d].rename(columns=rename_d),
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.divider()
+    st.subheader("🔎 Raio-X por Distrito e Postos (UBS)")
+    default_d = highlight_dist if highlight_dist in dist_names_sorted else (
+        "Grajaú" if "Grajaú" in dist_names_sorted else dist_names_sorted[0]
+    )
+    sel_dist = st.selectbox(
+        "Escolha um distrito da Capital para inspecionar suas UBS e vacinas aplicadas:",
+        options=dist_names_sorted,
+        index=dist_names_sorted.index(default_d),
+    )
+
+    d_row = dist_df[dist_df["distrito"] == sel_dist].iloc[0]
+    d_ubs = cap_ubs_df[cap_ubs_df["distrito"] == sel_dist].sort_values("doses_aplicadas_mes", ascending=False)
+
+    dm1, dm2, dm3, dm4, dm5 = st.columns(5)
+    with dm1:
+        st.metric("População 2026", fmt_int(d_row["populacao_estimada_2026"]), delta=f"Área: {fmt_num(d_row['area_km2'], 1)} km²", delta_color="off")
+    with dm2:
+        st.metric("Densidade", f"{fmt_int(d_row['densidade_demografica'])} hab./km²", delta=f"{d_row['zona']} • {d_row['subprefeitura']}", delta_color="off")
+    with dm3:
+        st.metric("UBS no Distrito", fmt_int(d_row["total_ubs"]), delta=f"{fmt_int(d_row['ubs_turno_noturno'])} noturnas/24h", delta_color="off")
+    with dm4:
+        st.metric("Habitantes / UBS", fmt_int(d_row["hab_por_ubs"]) if pd.notna(d_row["hab_por_ubs"]) else "Sem UBS", delta=f"Doses/UBS: {fmt_int(d_row['doses_por_ubs'])}", delta_color="off")
+    with dm5:
+        st.metric("Prioridade Distrital", f"{d_row['score_prioridade']:.1f} / 100", delta=f"{d_row['faixa_prioridade']} (#{int(d_row['ranking_prioridade'])}/96)", delta_color="off")
+
+    if not d_ubs.empty:
+        du1, du2 = st.columns([1.15, 1.0], gap="large")
+        with du1:
+            st.plotly_chart(create_ubs_workload_chart(d_ubs, f"Distrito {sel_dist}", top_n=15), width="stretch")
+        with du2:
+            # Soma vacinas de todas as UBS daquele distrito
+            d_cnes_set = set(d_ubs["codigo_cnes"].str.zfill(7))
+            d_vacs = (
+                cap_ubs_vac[cap_ubs_vac["codigo_cnes"].str.zfill(7).isin(d_cnes_set)]
+                .groupby("vacina", as_index=False)["doses"]
+                .sum()
+            )
+            if not d_vacs.empty:
+                st.plotly_chart(create_ubs_vaccines_chart(d_vacs, f"Todas as UBS de {sel_dist}"), width="stretch")
+            else:
+                st.info("Sem detalhamento de vacinas no período para este distrito.")
+
+        with st.expander(f"📋 Lista de UBS no distrito {sel_dist} ({len(d_ubs)} unidades)"):
+            st.dataframe(
+                d_ubs[["codigo_cnes", "nome_fantasia", "bairro", "doses_aplicadas_mes", "top_vacinas_resumo", "turno_atendimento", "atende_noite"]].rename(
+                    columns={
+                        "codigo_cnes": "CNES",
+                        "nome_fantasia": "UBS",
+                        "bairro": "Bairro",
+                        "doses_aplicadas_mes": f"Doses ({pni_period_label})",
+                        "top_vacinas_resumo": "Principais Vacinas",
+                        "turno_atendimento": "Turno",
+                        "atende_noite": "Noturno/24h",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+    else:
+        st.warning(
+            f"O distrito **{sel_dist}** ({fmt_int(d_row['populacao_estimada_2026'])} habitantes) não possui nenhuma UBS SUS "
+            "alocada em seu território — moradores dependem de postos em distritos vizinhos ou da rede privada."
+        )
+
+    # -------------------------------------------------------------------------
+    # SEÇÃO CIENTÍFICA: SETORES CENSITÁRIOS (IBGE 2022) + VORONOI + E2SFCA + LISA
+    # -------------------------------------------------------------------------
+    if "e2sfca_score" in dist_df.columns and capital_voronoi_exists():
+        st.divider()
+        st.subheader("🔬 Rigor Geoespacial (Setores Censitários IBGE 2022 + E2SFCA + LISA)")
+        st.caption(
+            "Análise sobre os **27.301 setores censitários do Censo IBGE 2022** em SIRGAS 2000 (EPSG:31983), "
+            "eliminando distorções de áreas desabitadas (Voronoi populacional) e viés de fronteira administrativa (MAUP via E2SFCA, Luo & Qi 2009)."
+        )
+
+        tab_vor_pop, tab_e2sfca, tab_cap_lisa = st.tabs(
+            [
+                "🗺️ Voronoi Ponderado por População (489 Células)",
+                "📐 E2SFCA & Efeito MAUP (27.301 Setores)",
+                "🧭 Autocorrelação Espacial LISA (96 Distritos)",
+            ]
+        )
+
+        with tab_vor_pop:
+            vor_gdf = load_capital_voronoi_geo()
+            vor_filtered = vor_gdf if selected_zona == "Todas as 5 Zonas" else vor_gdf[vor_gdf["zona"] == selected_zona].copy()
+
+            vor_m_opts = {
+                "👥 População Residente na Célula Voronoi (Est. 2026)": ("populacao_voronoi_2026", "População na Célula Voronoi (2026)"),
+                "🛡️ População Exclusivamente SUS na Célula (ANS)": ("populacao_sus_voronoi", "Pop. SUS-dep. na Célula Voronoi"),
+                "📏 Distância Média do Morador até a UBS (km)": ("dist_media_morador_km", "Distância Média do Morador (km)"),
+            }
+            sel_vor_m = st.selectbox("Colorir as células de Voronoi por:", list(vor_m_opts.keys()), key="cap_vor_metric")
+            vm_col, vm_label = vor_m_opts[sel_vor_m]
+
+            vor_map = create_capital_voronoi_folium_map(
+                voronoi_gdf=vor_filtered,
+                ubs_capital_df=filtered_ubs,
+                metric_col=vm_col,
+                metric_label=vm_label,
+                highlight_district=highlight_dist,
+            )
+            st_folium(vor_map, width=None, height=540, returned_objects=[])
+
+            st.markdown("#### 🏥 Top 15 Células de Voronoi com Maior População Real Residente")
+            v_cols = [
+                "nome_fantasia",
+                "distrito",
+                "zona",
+                "setores_censitarios",
+                "area_voronoi_km2",
+                "area_urbana_km2",
+                "populacao_voronoi_2026",
+                "populacao_sus_voronoi",
+                "dist_media_morador_km",
+                "doses_aplicadas_mes",
+            ]
+            st.dataframe(
+                vor_filtered.sort_values("populacao_voronoi_2026", ascending=False)
+                .head(15)[v_cols]
+                .rename(
+                    columns={
+                        "nome_fantasia": "UBS (Célula Voronoi)",
+                        "distrito": "Distrito",
+                        "zona": "Zona",
+                        "setores_censitarios": "Setores IBGE",
+                        "area_voronoi_km2": "Área Total (km²)",
+                        "area_urbana_km2": "Área Urbana (km²)",
+                        "populacao_voronoi_2026": "Pop. Real Voronoi",
+                        "populacao_sus_voronoi": "Pop. SUS Voronoi",
+                        "dist_media_morador_km": "Dist. Média (km)",
+                        "doses_aplicadas_mes": f"Doses ({pni_period_label})",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+
+        with tab_e2sfca:
+            meta_all = load_metadata()
+            e2_meta = meta_all.get("capital_e2sfca", {})
+            em1, em2, em3, em4, em5 = st.columns(5)
+            with em1:
+                st.metric("Distância Média (Pop.)", f"{e2_meta.get('dist_media_pop_km', 0):.2f} km", delta=f"P90: {e2_meta.get('dist_p90_pop_km', 0):.2f} km", delta_color="off")
+            with em2:
+                st.metric("Moradores a ≤ 1 km", f"{e2_meta.get('pct_pop_ate_1km', 0):.1f}%", delta=f"> 2 km: {e2_meta.get('pct_pop_acima_2km', 0):.1f}%", delta_color="off")
+            with em3:
+                st.metric("E2SFCA Médio (Bruto)", f"{e2_meta.get('e2sfca_medio_ubs_10k', 0):.3f}", delta="UBS efetivas / 10k hab.", delta_color="off")
+            with em4:
+                st.metric("E2SFCA SUS-Dep. (ANS)", f"{e2_meta.get('e2sfca_medio_sus_ubs_10k', 0):.3f}", delta="Meta MS = 0,833 / 10k", delta_color="off")
+            with em5:
+                st.metric("Spearman (Hab/UBS vs E2SFCA)", f"{e2_meta.get('spearman_hab_ubs_vs_e2sfca', 0):.3f}", delta="Efeito fronteira (MAUP)", delta_color="off")
+
+            st.info(
+                "**Evidência do Efeito MAUP (Fronteira Administrativa):** Distritos sem UBS dentro do próprio limite "
+                "(República, Liberdade, Consolação) têm moradores a **0,78–1,31 km** de UBS vizinhas, enquanto o E2SFCA "
+                "(raio flutuante de 3 km com decaimento gaussiano `[1,00; 0,68; 0,22]`) revela que **Jardim Paulista (0,100)**, "
+                "**Vila Mariana (0,132)** e **Bela Vista (0,135)** possuem a menor razão efetiva de oferta/demanda de UBS por 10k habitantes."
+            )
+
+            e2_cols = [
+                "ranking_e2sfca",
+                "distrito",
+                "zona",
+                "total_ubs",
+                "hab_por_ubs",
+                "e2sfca_score",
+                "e2sfca_score_sus",
+                "dist_media_ubs_km",
+                "dist_p90_ubs_km",
+                "pct_pop_ate_1km",
+                "pct_pop_acima_2km",
+            ]
+            st.dataframe(
+                filtered_dist.sort_values("e2sfca_score", ascending=True)[e2_cols].rename(
+                    columns={
+                        "ranking_e2sfca": "# E2SFCA (1=pior)",
+                        "distrito": "Distrito",
+                        "zona": "Zona",
+                        "total_ubs": "UBS",
+                        "hab_por_ubs": "Hab./UBS (Bruto)",
+                        "e2sfca_score": "E2SFCA (UBS/10k)",
+                        "e2sfca_score_sus": "E2SFCA SUS/10k",
+                        "dist_media_ubs_km": "Dist. Média (km)",
+                        "dist_p90_ubs_km": "Dist. P90 (km)",
+                        "pct_pop_ate_1km": "% Pop ≤ 1km",
+                        "pct_pop_acima_2km": "% Pop > 2km",
+                    }
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+
+        with tab_cap_lisa:
+            cl1, cl2 = st.columns([2.0, 1.0])
+            with cl1:
+                cap_lisa_opts = {
+                    "🎯 Prioridade Distrital (Score 0–100)": ("score_prioridade", "Prioridade Distrital (0–100)"),
+                    "🧭 Acessibilidade Espacial E2SFCA (UBS/10k)": ("e2sfca_score", "E2SFCA (UBS/10k)"),
+                    "📏 Distância Média do Morador à UBS (km)": ("dist_media_ubs_km", "Distância Média (km)"),
+                    "🏥 Pressão Populacional (Hab./UBS)": ("hab_por_ubs", "Habitantes / UBS"),
+                }
+                sel_cap_lisa = st.selectbox("Variável para Análise LISA (96 distritos):", list(cap_lisa_opts.keys()), key="cap_lisa_metric")
+                cl_col, cl_label = cap_lisa_opts[sel_cap_lisa]
+            with cl2:
+                st.write("")
+                use_fdr_cap = st.checkbox("Aplicar ajuste FDR", value=False, key="cap_lisa_fdr")
+
+            cap_gdf_lisa, cap_lisa_res = load_capital_moran_lisa(cl_col, permutations=999)
+            cap_counts = cap_lisa_res.cluster_counts_fdr if use_fdr_cap else cap_lisa_res.cluster_counts
+
+            cm1, cm2, cm3, cm4 = st.columns(4)
+            with cm1:
+                st.metric("Moran's I (96 Distritos)", f"{cap_lisa_res.moran_i:+.4f}", delta=f"z = {cap_lisa_res.z_score:+.2f}", delta_color="off")
+            with cm2:
+                st.metric("p-valor (999 perm.)", f"{cap_lisa_res.p_value_perm:.4f}", delta="Significativo" if cap_lisa_res.p_value_perm < 0.05 else "NS", delta_color="off")
+            with cm3:
+                st.metric("Hotspots (Alto-Alto)", fmt_int(cap_counts.get("Alto-Alto (Hotspot)", 0)), delta="Distritos críticos agrupados", delta_color="off")
+            with cm4:
+                st.metric("Coldspots (Baixo-Baixo)", fmt_int(cap_counts.get("Baixo-Baixo (Coldspot)", 0)), delta="Distritos baixos agrupados", delta_color="off")
+
+            st.info(cap_lisa_res.interpretation_pt())
+
+            cl_m, cl_s = st.columns([1.15, 1.0], gap="medium")
+            with cl_m:
+                st.plotly_chart(
+                    create_lisa_cluster_map(
+                        gdf=cap_gdf_lisa,
+                        lisa_df=cap_lisa_res.results_df,
+                        id_col="codigo_distrito_ibge",
+                        name_col="distrito",
+                        metric_col=cl_col,
+                        metric_label=cl_label,
+                        title=f"Clusters LISA na Capital SP — {cl_label}",
+                        use_fdr=use_fdr_cap,
+                        simplify_tol=0.0005,
+                    ),
+                    width="stretch",
+                )
+            with cl_s:
+                st.plotly_chart(
+                    create_moran_scatter_plot(
+                        gdf=cap_gdf_lisa,
+                        lisa_df=cap_lisa_res.results_df,
+                        name_col="distrito",
+                        metric_label=cl_label,
+                        moran_i=cap_lisa_res.moran_i,
+                        z_score=cap_lisa_res.z_score,
+                        p_val=cap_lisa_res.p_value_perm,
+                        use_fdr=use_fdr_cap,
+                    ),
+                    width="stretch",
+                )
 
 
-    elif area_eixo >= 1.5:
-        st.success("Parabéns, a distribuição de postos na sua cidade é muito boa!")
+# =============================================================================
+# PONTO DE ENTRADA PRINCIPAL
+# =============================================================================
+def main() -> None:
+    if not processed_data_exists():
+        st.error(
+            "Os dados processados ainda não foram gerados. "
+            "Execute `python scripts/update_data.py` no terminal para baixar os dados oficiais."
+        )
+        st.stop()
 
-st.write("\n")
+    municipios_df = load_municipios()
+    ubs_df = load_ubs()
+    vaccines_df = load_pni_vaccines()
+    ubs_vaccines_df = load_pni_ubs_vaccines()
+    geometries_gdf = load_sp_geometries()
+    metadata = load_metadata()
 
-if n_postos_cidade.shape[0] <= 2:
-    st.error("Sua cidade **precisa** da criação de novas UBS, para que possa atender as pessoas da região e salvar vidas.")
+    pni_period = metadata.get("pni", {}).get("period", "out_2026")
+    pni_period_label = pni_period.replace("_", "/").upper()
+
+    if "nav_page" not in st.session_state:
+        st.session_state["nav_page"] = PAGES[0]
+    if "selected_city_name" not in st.session_state:
+        st.session_state["selected_city_name"] = (
+            "São Paulo" if "São Paulo" in municipios_df["municipio"].values else municipios_df["municipio"].iloc[0]
+        )
+
+    with st.sidebar:
+        st.title("💉 VacinaSP AI")
+        st.caption("Geoprocessamento, Finanças, Epidemiologia e IA para o SUS em SP")
+        st.divider()
+
+        st.radio(
+            "Navegação:",
+            options=PAGES,
+            key="nav_page",
+        )
+
+        st.divider()
+        city_names = municipios_df["municipio"].tolist()
+        selected_city_name = st.selectbox(
+            "Município (Análise Detalhada):",
+            options=city_names,
+            key="selected_city_name",
+        )
+
+        st.divider()
+        st.subheader("🤖 Google Gemini AI")
+        env_key = os.getenv("GEMINI_API_KEY", "").strip()
+        if env_key:
+            st.success("Chave `GEMINI_API_KEY` detectada no ambiente.")
+            api_key_input = env_key
+        else:
+            api_key_input = st.text_input(
+                "Google Gemini API Key",
+                type="password",
+                placeholder="Cole sua chave AIza...",
+                help="Obtenha gratuitamente em https://aistudio.google.com/apikey.",
+            )
+
+        default_model_idx = GEMINI_MODELS.index(DEFAULT_GEMINI_MODEL) if DEFAULT_GEMINI_MODEL in GEMINI_MODELS else 0
+        selected_model = st.selectbox("Modelo Gemini:", options=GEMINI_MODELS, index=default_model_idx)
+
+        st.divider()
+        st.caption(
+            f"**Bases Oficiais:** IBGE (2022–2026) • GeoSampa (96 distritos) • PNUD (IDHM) • SICONFI (2025) • "
+            f"CNES ({fmt_int(len(ubs_df))} UBS) • PNI ({pni_period_label}) • SIVEP/SINAN/RIPSA (15 doenças)"
+        )
+
+    current_page = st.session_state["nav_page"]
+    if current_page == PAGES[0]:
+        render_home_page(municipios_df, ubs_df, pni_period_label)
+    elif current_page == PAGES[1]:
+        render_state_panorama_page(municipios_df, geometries_gdf, pni_period_label)
+    elif current_page == PAGES[2]:
+        render_city_detail_page(
+            municipios_df=municipios_df,
+            ubs_df=ubs_df,
+            vaccines_df=vaccines_df,
+            ubs_vaccines_df=ubs_vaccines_df,
+            geometries_gdf=geometries_gdf,
+            pni_period_label=pni_period_label,
+            selected_city_name=selected_city_name,
+            api_key_input=api_key_input,
+            selected_model=selected_model,
+        )
+    else:
+        render_capital_districts_page(
+            ubs_vaccines_df=ubs_vaccines_df,
+            pni_period_label=pni_period_label,
+        )
 
 
-if pop_ubs >= 8000 and pop_ubs < 12000:
-    st.write("Essa cidade possuí mais de 8 mil habitantes para cada UBS, isso pode acarretar problemas futuros. "
-        "O ministério da saúde recomenda que em grandes centros, a capacidade máxima de cada uma é de 12 mil habitantes."
-        "Com um número maior de unidades básicas de saúde, a velocidade de vacinação municipio iria aumentar,"
-        " consequentemente, o número de mortes viria a cair.")
-
-elif pop_ubs >= 12000 and pop_ubs < 18000:
-    st.write("Sua cidade possui mais de 12 mil habitantes para cada UBS, o que ultrapassa a recomendação feita pelo ministério da saúde. "
-             "Isso pode acarretar em diversos problemas futuros, já que o número de habitantes só aumenta, seria dificil não sobrecarregar em tempos de crise.")
-
-elif pop_ubs >= 18000:
-    st.error("Aviso: Sua cidade possui **mais de 18 mil habitantes para cada UBS**, isso ultrapassa muito a recomendação feita pelo ministério da saúde. "
-             "Em outra pandemia como a da COVID-19 é bem possível que o sistema entre em colapso, caso as devidas medidas para tratar não sejam aplicadas.")
+if __name__ == "__main__":
+    main()
