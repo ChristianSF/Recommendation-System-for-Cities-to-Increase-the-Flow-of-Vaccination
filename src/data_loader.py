@@ -1,0 +1,190 @@
+"""Camada de carregamento e cache dos dados processados (IBGE, CNES, PNI e GeoJSON)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import geopandas as gpd
+import pandas as pd
+import streamlit as st
+
+from src.config import (
+    CAPITAL_DISTRICTS_FILE,
+    CAPITAL_DISTRICTS_GEOJSON,
+    CAPITAL_UBS_FILE,
+    CAPITAL_VORONOI_GEOJSON,
+    GEOJSON_FILE,
+    LEGACY_SHAPEFILE,
+    METADATA_FILE,
+    MUNICIPIOS_FILE,
+    PNI_HIST_DIR,
+    PNI_UBS_VACCINES_FILE,
+    PNI_VACCINES_FILE,
+    UBS_FILE,
+    WGS84_CRS,
+)
+
+
+from src.priority_index import compute_priority_index
+from src.spatial_stats import MoranLisaResult, compute_moran_lisa
+
+
+def processed_data_exists() -> bool:
+    """Verifica se o pipeline ETL já gerou os arquivos processados."""
+    return MUNICIPIOS_FILE.exists() and UBS_FILE.exists()
+
+
+def capital_data_exists() -> bool:
+    """Verifica se os dados intra-municipais dos 96 distritos da Capital já foram gerados."""
+    return CAPITAL_DISTRICTS_FILE.exists() and CAPITAL_DISTRICTS_GEOJSON.exists() and CAPITAL_UBS_FILE.exists()
+
+
+def capital_voronoi_exists() -> bool:
+    """Verifica se o Voronoi ponderado por setores censitários da Capital já foi gerado."""
+    return CAPITAL_VORONOI_GEOJSON.exists()
+
+
+@st.cache_data(show_spinner=False)
+def load_municipios() -> pd.DataFrame:
+    """Carrega a tabela unificada dos 645 municípios de SP com Índice de Prioridade Vacinal (IPV)."""
+    df = pd.read_csv(MUNICIPIOS_FILE, encoding="utf-8")
+    df = compute_priority_index(df)
+    return df.sort_values("municipio").reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False)
+def load_ubs() -> pd.DataFrame:
+    """Carrega as UBS e Postos de Saúde ativos no SUS em SP (CNES)."""
+    df = pd.read_csv(UBS_FILE, encoding="utf-8", dtype={"codigo_cnes": str, "cep": str})
+    df["atende_noite"] = df["atende_noite"].astype(bool)
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def load_pni_vaccines() -> pd.DataFrame:
+    """Carrega o detalhamento das principais vacinas aplicadas por município (PNI)."""
+    if not PNI_VACCINES_FILE.exists():
+        return pd.DataFrame(columns=["codigo_ibge_6", "vacina", "doses"])
+    return pd.read_csv(PNI_VACCINES_FILE, encoding="utf-8")
+
+
+@st.cache_data(show_spinner=False)
+def load_pni_ubs_vaccines() -> pd.DataFrame:
+    """Carrega o detalhamento de doses por tipo de vacina aplicada em cada posto/UBS (CNES)."""
+    if not PNI_UBS_VACCINES_FILE.exists():
+        return pd.DataFrame(columns=["codigo_ibge_6", "codigo_cnes", "vacina", "doses"])
+    return pd.read_csv(PNI_UBS_VACCINES_FILE, encoding="utf-8", dtype={"codigo_cnes": str})
+
+
+@st.cache_data(show_spinner=False)
+def load_sp_geometries() -> gpd.GeoDataFrame:
+    """Carrega a malha municipal de SP em WGS84 (EPSG:4326)."""
+    if GEOJSON_FILE.exists():
+        gdf = gpd.read_file(GEOJSON_FILE)
+        gdf["codigo_ibge"] = gdf["codigo_ibge"].astype(int)
+        return gdf.to_crs(WGS84_CRS) if gdf.crs else gdf.set_crs(WGS84_CRS)
+
+    # Fallback para shapefile legado caso o GeoJSON não esteja presente
+    gdf = gpd.read_file(LEGACY_SHAPEFILE)
+    gdf["codigo_ibge"] = gdf["CD_MUN"].astype(int)
+    gdf["municipio"] = gdf["NM_MUN"].astype(str)
+    gdf = gdf[["codigo_ibge", "municipio", "geometry"]]
+    return gdf.to_crs(WGS84_CRS) if gdf.crs else gdf.set_crs(WGS84_CRS)
+
+
+@st.cache_data(show_spinner=False)
+def load_metadata() -> dict[str, Any]:
+    """Carrega metadados da última execução do ETL."""
+    if not METADATA_FILE.exists():
+        return {}
+    return json.loads(METADATA_FILE.read_text(encoding="utf-8"))
+
+
+@st.cache_data(show_spinner=False)
+def load_capital_districts() -> pd.DataFrame:
+    """Carrega indicadores dos 96 distritos da Capital de São Paulo."""
+    return pd.read_csv(CAPITAL_DISTRICTS_FILE, encoding="utf-8")
+
+
+@st.cache_data(show_spinner=False)
+def load_capital_districts_geo() -> gpd.GeoDataFrame:
+    """Carrega polígonos GeoJSON dos 96 distritos da Capital de São Paulo."""
+    gdf = gpd.read_file(CAPITAL_DISTRICTS_GEOJSON)
+    return gdf.to_crs(WGS84_CRS) if gdf.crs else gdf.set_crs(WGS84_CRS)
+
+
+@st.cache_data(show_spinner=False)
+def load_capital_ubs() -> pd.DataFrame:
+    """Carrega UBS da Capital alocadas em seus respectivos distritos/zonas."""
+    df = pd.read_csv(CAPITAL_UBS_FILE, encoding="utf-8", dtype={"codigo_cnes": str})
+    df["atende_noite"] = df["atende_noite"].astype(bool)
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def load_capital_voronoi_geo() -> gpd.GeoDataFrame:
+    """Carrega células de Voronoi das UBS da Capital ponderadas por setores censitários IBGE 2022."""
+    gdf = gpd.read_file(CAPITAL_VORONOI_GEOJSON)
+    return gdf.to_crs(WGS84_CRS) if gdf.crs else gdf.set_crs(WGS84_CRS)
+
+
+@st.cache_data(show_spinner=False)
+def load_sp_moran_lisa(metric_col: str, permutations: int = 999) -> tuple[gpd.GeoDataFrame, MoranLisaResult]:
+    """Calcula (com cache) Moran's I Global e LISA Local nos 645 municípios de SP."""
+    mun_df = load_municipios()
+    geo_gdf = load_sp_geometries()[["codigo_ibge", "geometry"]].copy()
+    merged = geo_gdf.merge(mun_df, on="codigo_ibge", how="inner").reset_index(drop=True)
+    res = compute_moran_lisa(merged, value_col=metric_col, id_col="municipio", permutations=permutations)
+    return merged, res
+
+
+@st.cache_data(show_spinner=False)
+def load_capital_moran_lisa(metric_col: str, permutations: int = 999) -> tuple[gpd.GeoDataFrame, MoranLisaResult]:
+    """Calcula (com cache) Moran's I Global e LISA Local nos 96 distritos da Capital SP."""
+    dist_gdf = load_capital_districts_geo().reset_index(drop=True)
+    res = compute_moran_lisa(dist_gdf, value_col=metric_col, id_col="distrito", permutations=permutations)
+    return dist_gdf, res
+
+
+def pni_history_exists() -> bool:
+    """Verifica se existe ao menos uma partição pronta no histórico PNI (2020–2026)."""
+    mun_dir = PNI_HIST_DIR / "municipios"
+    return mun_dir.exists() and any(mun_dir.rglob("*.parquet"))
+
+
+def _read_partitioned_parquet(table_name: str) -> pd.DataFrame:
+    files = sorted((PNI_HIST_DIR / table_name).rglob("*.parquet"))
+    if not files:
+        return pd.DataFrame()
+    return pd.concat([pd.read_parquet(p) for p in files], ignore_index=True)
+
+
+@st.cache_data(show_spinner=False, ttl=120)
+def load_pni_hist_municipios() -> pd.DataFrame:
+    """Carrega todas as partições ano/mês prontas da tabela histórica por município."""
+    return _read_partitioned_parquet("municipios")
+
+
+@st.cache_data(show_spinner=False, ttl=120)
+def load_pni_hist_ubs() -> pd.DataFrame:
+    """Carrega todas as partições ano/mês prontas da tabela histórica por posto (CNES)."""
+    df = _read_partitioned_parquet("ubs")
+    if not df.empty and "codigo_cnes" in df.columns:
+        df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
+    return df
+
+
+@st.cache_data(show_spinner=False, ttl=120)
+def load_pni_hist_vacinas_mun() -> pd.DataFrame:
+    """Carrega todas as partições ano/mês prontas da tabela histórica vacina × município."""
+    return _read_partitioned_parquet("vacinas_mun")
+
+
+@st.cache_data(show_spinner=False, ttl=120)
+def load_pni_hist_vacinas_ubs() -> pd.DataFrame:
+    """Carrega todas as partições ano/mês prontas da tabela histórica vacina × posto (CNES)."""
+    df = _read_partitioned_parquet("vacinas_ubs")
+    if not df.empty and "codigo_cnes" in df.columns:
+        df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
+    return df
