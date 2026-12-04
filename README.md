@@ -2,6 +2,8 @@
 
 Aplicação interativa em **Streamlit** que combina **geoprocessamento métrico (SIRGAS 2000)**, **dados públicos oficiais atualizados (IBGE, CNES, PNI, SICONFI e Vigilância Epidemiológica)**, **similaridade multidimensional via Machine Learning (`scikit-learn`)** e **IA Generativa estruturada (Google Gemini API + Pydantic)** para apoiar gestores públicos na expansão do fluxo de vacinação e contenção de doenças imunopreveníveis nos **645 municípios do Estado de São Paulo**.
 
+> **Origem do projeto:** o VacinaSP AI começou como projeto final da disciplina de **Inteligência Artificial** da **Universidade Federal de São Paulo (UNIFESP)**, ministrada na época pelo **Prof. Fabio Faria**, e foi ampliado depois para a versão atual.
+
 ---
 
 ## Principais Funcionalidades
@@ -25,6 +27,17 @@ Aplicação interativa em **Streamlit** que combina **geoprocessamento métrico 
 
 5. **Benchmark Multidimensional (`scikit-learn`) & Consultor Google Gemini AI**
    - Encontra os **5 municípios mais similares** via kNN multidimensional e envia todos os indicadores reais + IPV em JSON auditável para a **Google Gemini API** (`google-genai` + `Pydantic`), gerando um **Plano de Ação Municipal priorizado** exportável em Markdown (`.md`).
+
+---
+
+## Exemplo: Fecho Convexo e Diagrama de Voronoi na Capital
+
+![Fecho Convexo e Diagrama de Voronoi das UBS SUS no município de São Paulo](docs/img/sp_capital_fecho_convexo_voronoi.png)
+
+- **(A) Fecho Convexo (Convex Hull)**: o menor polígono convexo que envolve todas as UBS, recortado ao limite municipal. A área do município fora dele indica regiões **sem nenhuma UBS no entorno**. Na Capital, as 492 UBS SUS cobrem 81,8% dos 1.524 km², e a maior parte da área descoberta fica no extremo sul (Parelheiros e Marsilac) e no extremo norte.
+- **(B) Diagrama de Voronoi**: divide o território em células, uma por UBS, com todos os pontos mais próximos daquela unidade do que de qualquer outra. A célula representa a **área de influência** do posto. Células grandes (vermelho escuro) indicam **vazios assistenciais**, onde o morador fica longe da UBS mais próxima; células pequenas (amarelo) indicam rede densa. A média é de 3,1 km² por célula, mas a maior chega a 81 km².
+
+Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis.py)), em coordenadas métricas SIRGAS 2000 / UTM 23S (EPSG:31983), para que áreas e distâncias saiam em km² e km reais. Para regenerar a figura: `python scripts/make_readme_figures.py`.
 
 ---
 
@@ -55,7 +68,8 @@ Aplicação interativa em **Streamlit** que combina **geoprocessamento métrico 
 │   ├── build_pni_history.py         # ETL histórico particionado do PNI (2020–2026, 28 trimestres em Parquet)
 │   ├── build_capital_districts.py   # 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
 │   ├── build_capital_census_e2sfca.py # Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (Luo & Qi 2009)
-│   └── evaluate_llm_faithfulness.py # Avaliação em lote da fidelidade do Gemini (amostra estratificada por porte)
+│   ├── evaluate_llm_faithfulness.py # Avaliação em lote da fidelidade do Gemini (amostra estratificada por porte)
+│   └── make_readme_figures.py       # Gera a figura do README (Fecho Convexo + Voronoi na Capital SP)
 ├── src/
 │   ├── config.py                    # Caminhos, CRS métrico (EPSG:31983), benchmarks MS e config Gemini
 │   ├── data_loader.py               # Loaders com cache (@st.cache_data)
@@ -69,7 +83,8 @@ Aplicação interativa em **Streamlit** que combina **geoprocessamento métrico 
 │   └── visualizations.py            # Mapas Folium, Coroplético SP, LISA, Moran Scatter, ANS e Voronoi Populacional
 ├── docs/
 │   ├── referencias.md            # Referências bibliográficas comentadas por módulo
-│   └── referencias.bib           # Mesmas referências em BibTeX (LaTeX/Overleaf)
+│   ├── referencias.bib           # Mesmas referências em BibTeX (LaTeX/Overleaf)
+│   └── img/                      # Figuras do README
 ├── data/
 │   └── processed/                # Bases limpas e unificadas geradas pelo ETL
 ├── .streamlit/config.toml        # Tema visual moderno
@@ -179,9 +194,7 @@ python scripts/evaluate_llm_faithfulness.py --reauditar --model gemini-2.5-flash
 
 ## Análise Intra-Municipal da Capital (96 Distritos de São Paulo)
 
-Um insight crítico identificado durante a análise estadual foi que **100% dos 34 municípios paulistas acima do teto de 12.000 hab./UBS possuem mais de 100 mil habitantes** — com destaque para a Região Metropolitana de São Paulo (ex.: Capital com ~24.161 hab./UBS, Guarulhos com ~19.032 hab./UBS e Carapicuíba com ~26.585 hab./UBS).
-
-No nível **municipal agregado**, porém, a **Capital de São Paulo** (~11,9 milhões de habitantes e 493 UBS SUS) esconde enormes desigualdades internas entre zonas e bairros. Por isso, o projeto inclui uma página dedicada (**🏙️ Capital SP — 96 Distritos**) gerada por [`scripts/build_capital_districts.py`](scripts/build_capital_districts.py):
+No nível **municipal agregado**, a **Capital de São Paulo** (~11,9 milhões de habitantes e 493 UBS SUS) esconde enormes desigualdades internas entre zonas e bairros. Por isso, o projeto inclui uma página dedicada (**🏙️ Capital SP — 96 Distritos**) gerada por [`scripts/build_capital_districts.py`](scripts/build_capital_districts.py):
 
 1. **Polígonos e População Oficial por Distrito**:
    - Cruza os **96 Distritos Administrativos** e **32 Subprefeituras** (malha oficial do **GeoSampa**) com a população residente do **Censo IBGE 2022 (`Tabela 9923 — N10`)**, escalada proporcionalmente para a estimativa IBGE 2026.
