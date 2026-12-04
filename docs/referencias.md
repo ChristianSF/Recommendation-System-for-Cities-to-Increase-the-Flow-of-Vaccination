@@ -39,6 +39,13 @@ Referências organizadas por eixo do projeto, com a ligação de cada uma ao mó
 | 17 📚 | DE BERG, M.; CHEONG, O.; VAN KREVELD, M.; OVERMARS, M. *Computational Geometry: Algorithms and Applications*. 3. ed. Springer, 2008. | Voronoi e Convex Hull (algoritmos) |
 | 18 ✅ | ROCHA, T. A. H.; BOITRAGO, G. M.; MÔNICA, R. B. et al. National COVID-19 vaccination plan: using artificial spatial intelligence to overcome challenges in Brazil. *Ciência & Saúde Coletiva*, v. 26, n. 5, p. 1885–1898, 2021. DOI: [10.1590/1413-81232021265.02312021](https://doi.org/10.1590/1413-81232021265.02312021) | **Áreas de abrangência das ~32 mil UBS com sala de vacina** — trabalho brasileiro mais próximo |
 
+## 3b. Otimização de localização
+
+| # | Referência | Uso no projeto |
+|---|---|---|
+| 33 📚 | CHURCH, R.; REVELLE, C. The maximal covering location problem. *Papers of the Regional Science Association*, v. 32, n. 1, p. 101–118, 1974. DOI: 10.1007/BF01942293 | **Modelo MCLP implementado** em `location_allocation.py` (onde abrir novas salas / estender horário) |
+| 34 📚 | HUANGFU, Q.; HALL, J. A. J. Parallelizing the dual revised simplex method. *Mathematical Programming Computation*, v. 10, p. 119–142, 2018. DOI: 10.1007/s12532-017-0130-5 | Solver MILP usado via `scipy.optimize.milp` |
+
 ## 4. Estatística espacial (Moran, LISA, FDR, MAUP)
 
 | # | Referência | Uso no projeto |

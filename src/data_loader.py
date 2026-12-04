@@ -40,6 +40,20 @@ def capital_data_exists() -> bool:
     return CAPITAL_DISTRICTS_FILE.exists() and CAPITAL_DISTRICTS_GEOJSON.exists() and CAPITAL_UBS_FILE.exists()
 
 
+CAPITAL_DEMAND_FILE = CAPITAL_VORONOI_GEOJSON.parent / "sp_capital_demanda_setores.parquet"
+
+
+def capital_demand_exists() -> bool:
+    """Verifica se a base de demanda por setor censitário (MCLP) da Capital já foi gerada."""
+    return CAPITAL_DEMAND_FILE.exists()
+
+
+@st.cache_data(show_spinner=False)
+def load_capital_demand() -> pd.DataFrame:
+    """Demanda por setor censitário IBGE 2022 da Capital (pop. 2026 e SUS-dependente, SIRGAS 2000)."""
+    return pd.read_parquet(CAPITAL_DEMAND_FILE)
+
+
 def capital_voronoi_exists() -> bool:
     """Verifica se o Voronoi ponderado por setores censitários da Capital já foi gerado."""
     return CAPITAL_VORONOI_GEOJSON.exists()

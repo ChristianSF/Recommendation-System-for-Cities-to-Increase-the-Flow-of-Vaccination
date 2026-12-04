@@ -2,6 +2,10 @@
 
 Aplicação interativa em **Streamlit** que combina **geoprocessamento métrico (SIRGAS 2000)**, **dados públicos oficiais atualizados (IBGE, CNES, PNI, SICONFI e Vigilância Epidemiológica)**, **similaridade multidimensional via Machine Learning (`scikit-learn`)** e **IA Generativa estruturada (Google Gemini API + Pydantic)** para apoiar gestores públicos na expansão do fluxo de vacinação e contenção de doenças imunopreveníveis nos **645 municípios do Estado de São Paulo**.
 
+[![Abrir no Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ChristianSF/Recommendation-System-for-Cities-to-Increase-the-Flow-of-Vaccination/blob/main/notebooks/VacinaSP_AI_visualizacao.ipynb)
+
+> 📓 **Quer ver tudo em gráficos?** O notebook [`notebooks/VacinaSP_AI_visualizacao.ipynb`](notebooks/VacinaSP_AI_visualizacao.ipynb) reúne todas as análises (IPV, robustez, LISA, ANS, Voronoi, E2SFCA/MAUP, MCLP e auditoria do Gemini) em mapas e gráficos estáticos, e roda direto no Colab.
+
 > **Origem do projeto:** o VacinaSP AI começou como projeto final da disciplina de **Inteligência Artificial** da **Universidade Federal de São Paulo (UNIFESP)**, ministrada na época pelo **Prof. Fabio Faria**, e foi ampliado depois para a versão atual.
 
 ---
@@ -69,6 +73,7 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 │   ├── build_capital_districts.py   # 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
 │   ├── build_capital_census_e2sfca.py # Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (Luo & Qi 2009)
 │   ├── evaluate_llm_faithfulness.py # Avaliação em lote da fidelidade do Gemini (amostra estratificada por porte)
+│   ├── build_capital_location_allocation.py # Demanda por setor censitário + cenários MCLP da Capital
 │   └── make_readme_figures.py       # Gera a figura do README (Fecho Convexo + Voronoi na Capital SP)
 ├── src/
 │   ├── config.py                    # Caminhos, CRS métrico (EPSG:31983), benchmarks MS e config Gemini
@@ -80,7 +85,10 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 │   ├── similarity.py                # Similaridade multidimensional entre municípios (scikit-learn kNN)
 │   ├── llm_advisor.py               # Integração Google Gemini API (structured output Pydantic)
 │   ├── llm_faithfulness.py          # Auditoria de fidelidade numérica dos planos gerados pelo Gemini
+│   ├── location_allocation.py       # Otimização de localização de salas de vacina (MCLP exato + guloso)
 │   └── visualizations.py            # Mapas Folium, Coroplético SP, LISA, Moran Scatter, ANS e Voronoi Populacional
+├── notebooks/
+│   └── VacinaSP_AI_visualizacao.ipynb # Visualização completa das análises (pronto para o Colab)
 ├── docs/
 │   ├── referencias.md            # Referências bibliográficas comentadas por módulo
 │   ├── referencias.bib           # Mesmas referências em BibTeX (LaTeX/Overleaf)
@@ -169,6 +177,35 @@ Para cada cenário calculam-se o **Spearman** entre o ranking simulado e o origi
 - O ranking geral é **robusto** à escolha dos pesos, e os pesos adotados são praticamente equivalentes a pesos iguais.
 - **7 municípios** têm probabilidade ≥ 90% de permanecer no Top 20 (Serra Azul, Nova Granada, Populina, Potirendaba, Vera Cruz, São Luiz do Paraitinga e Santa Branca) e formam o núcleo de **prioridades robustas**. A partir da ~11ª posição, a ordem depende dos pesos e deve ser lida como **zona de incerteza**.
 - O pilar **Ritmo Vacinal / Evasão** é o mais influente: removê-lo é o que mais altera o ranking.
+
+---
+
+## Otimização de Localização: Onde Abrir Novas Salas de Vacina (MCLP)
+
+O diagnóstico (Voronoi, E2SFCA, IPV) mostra **onde faltam** postos; a otimização de localização responde **onde agir** para alcançar mais gente. O módulo [`src/location_allocation.py`](src/location_allocation.py) implementa o **Maximal Covering Location Problem** (Church & ReVelle, 1974) sobre a Capital:
+
+- **Demanda**: os 26.889 setores censitários habitados (IBGE 2022), com a população projetada para 2026 multiplicada pela fração SUS-dependente da ANS (49,5%), ou seja, 5,9 milhões de moradores.
+- **Cobertura**: um setor está coberto se há posto a até **R** metros (padrão 1 km, o trecho caminhável do E2SFCA). Setores já cobertos pela rede atual saem do problema.
+- **Candidatos**: grade regular de 500 m dentro do município (cenário *novas salas*) ou as UBS sem turno noturno (cenário *turno estendido*).
+- **Modelo**: escolher exatamente **p** locais que maximizem a população coberta. Resolvido de forma **exata** por programação linear inteira (`scipy.optimize.milp`, solver HiGHS) e também pela **heurística gulosa**, que gera a curva de retornos decrescentes e permite medir o *gap* de otimalidade.
+
+**Resultados (Capital SP, população SUS-dependente):**
+
+| Cenário | Raio | Cobertura atual | Com intervenção | Moradores alcançados | Guloso vs. ótimo |
+|---|---|---|---|---|---|
+| 5 novas salas | 1 km | 86,0% | 88,0% | +117.789 | igual |
+| 10 novas salas | 1 km | 86,0% | 89,4% | +201.059 | igual |
+| 20 novas salas | 1 km | 86,0% | 91,7% | +331.089 | 0,96% abaixo |
+| Turno estendido em 10 UBS | 1,5 km | 81,3% | 87,4% | +360.631 | igual |
+
+- As primeiras novas salas caem na região central e centro-sul (Vila Mariana, Consolação, Saúde, Jardim Paulista e Moema), onde a densidade é alta e a análise distrital já apontava distritos sem UBS SUS.
+- Estender o horário de 10 UBS existentes (Jardim Brasil, Paraisópolis, Perus, entre outras) alcança mais moradores do que abrir 20 salas novas, com custo muito menor.
+- **Limitações**: a distância é em linha reta e a fração SUS-dependente é municipal, aplicada igualmente a todos os setores; em áreas de renda alta a demanda SUS pode estar superestimada.
+
+No app, a aba **"📍 Onde Abrir Novas Salas (MCLP)"** da página da Capital permite escolher o cenário, **p**, o raio e o método, e mostra o mapa, a curva de cobertura e a tabela de locais. Para gerar a base de demanda e os cenários padrão (requer o GPKG de setores do IBGE em `data/raw/`):
+```bash
+python scripts/build_capital_location_allocation.py
+```
 
 ---
 
