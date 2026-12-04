@@ -22,6 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
@@ -29,8 +30,10 @@ from streamlit_folium import st_folium
 from src.config import DEFAULT_GEMINI_MODEL, GEMINI_MODELS
 from src.data_loader import (
     capital_data_exists,
+    capital_demand_exists,
     capital_voronoi_exists,
     load_capital_districts,
+    load_capital_demand,
     load_capital_districts_geo,
     load_capital_moran_lisa,
     load_capital_ubs,
@@ -58,6 +61,7 @@ from src.llm_advisor import (
     generate_gemini_action_plan,
 )
 from src.llm_faithfulness import audit_plan_faithfulness
+from src.location_allocation import attach_district, plan_extended_hours, plan_new_sites
 from src.priority_index import BASE_WEIGHTS, POP_TIER_ORDER, ipv_weight_sensitivity
 from src.similarity import find_similar_cities
 from src.visualizations import (
@@ -75,6 +79,8 @@ from src.visualizations import (
     create_ipv_pillars_chart,
     create_ipv_rank_uncertainty_chart,
     create_lisa_cluster_map,
+    create_mclp_curve_chart,
+    create_mclp_folium_map,
     create_methodology_demo_figure,
     create_moran_scatter_plot,
     create_peer_comparison_chart,
@@ -274,6 +280,115 @@ def render_faithfulness_audit(plan: PlanoAcaoMunicipal, payload: dict) -> None:
             width="stretch",
             hide_index=True,
         )
+
+
+@st.cache_data(show_spinner=False)
+def cached_mclp(scenario: str, p: int, radius_m: float, method: str):
+    """Resolve o MCLP da Capital (cache por cenário/parâmetros) e devolve resultado + setores descobertos."""
+    import geopandas as gpd
+    from scipy.spatial import cKDTree
+
+    demand = load_capital_demand()
+    ubs = load_capital_ubs()
+    ubs_m = gpd.GeoSeries(gpd.points_from_xy(ubs["longitude"], ubs["latitude"]), crs="EPSG:4326").to_crs("EPSG:31983")
+    ubs_xy = np.column_stack([ubs_m.x, ubs_m.y])
+    if scenario == "novas_salas":
+        geo = load_sp_geometries()
+        boundary_m = geo[geo["codigo_ibge"] == 3550308].to_crs("EPSG:31983").geometry.union_all()
+        res = plan_new_sites(demand, ubs_xy, boundary_m, p=p, radius_m=radius_m, method=method)
+        ref_xy = ubs_xy
+    else:
+        res = plan_extended_hours(demand, ubs, p=p, radius_m=radius_m, method=method)
+        ref_xy = ubs_xy[ubs["atende_noite"].astype(bool).to_numpy()]
+    res.sites = attach_district(res.sites, load_capital_districts_geo())
+
+    # Setores descobertos (antes da intervenção) para o mapa — os 3.000 mais populosos
+    dxy = demand[["x_m", "y_m"]].to_numpy()
+    dist, _ = cKDTree(ref_xy).query(dxy)
+    unc = demand[dist > radius_m].nlargest(3000, "pop_sus_2026")
+    pts = gpd.GeoSeries(gpd.points_from_xy(unc["x_m"], unc["y_m"]), crs="EPSG:31983").to_crs("EPSG:4326")
+    unc = unc.assign(latitude=pts.y.to_numpy(), longitude=pts.x.to_numpy())
+    return res, unc
+
+
+def render_mclp_tab() -> None:
+    """Aba de otimização de localização (Maximal Covering Location Problem) da Capital."""
+    st.markdown(
+        "**Onde agir para alcançar mais gente?** O *Maximal Covering Location Problem* (Church & ReVelle, 1974) "
+        "escolhe os **p** locais que cobrem o maior número de moradores **SUS-dependentes** que hoje estão "
+        "longe de qualquer posto. A demanda são os **26.889 setores censitários habitados** (IBGE 2022, pop. 2026 "
+        "× fração SUS-dependente da ANS); a solução **exata** é obtida por programação inteira (HiGHS)."
+    )
+    c1, c2, c3, c4 = st.columns([1.5, 1.0, 1.0, 1.0])
+    with c1:
+        scen_label = st.radio(
+            "Cenário",
+            ["🏥 Abrir novas salas de vacina", "🌙 Estender horário de UBS existentes"],
+            key="mclp_scenario",
+        )
+    scenario = "novas_salas" if scen_label.startswith("🏥") else "turno_estendido"
+    with c2:
+        p = st.slider("Número de locais (p)", 1, 30, 10, key="mclp_p")
+    with c3:
+        radius_km = st.select_slider(
+            "Raio de cobertura",
+            options=[0.8, 1.0, 1.5, 2.0],
+            value=1.0 if scenario == "novas_salas" else 1.5,
+            format_func=lambda v: f"{v:.1f} km".replace(".", ","),
+            key=f"mclp_r_{scenario}",
+        )
+    with c4:
+        method = st.radio("Solução", ["exato", "guloso"], format_func=str.capitalize, key="mclp_method")
+
+    with st.spinner("Otimizando localização..."):
+        res, unc = cached_mclp(scenario, p, radius_km * 1000.0, method)
+
+    alvo = "novas salas" if scenario == "novas_salas" else "UBS com turno estendido"
+    m1, m2 = st.columns(2)
+    m3, m4 = st.columns(2)
+    m1.metric("Cobertura atual", f"{fmt_num(res.pct_antes)}%",
+              delta=f"{fmt_int(res.demanda_total - res.coberta_antes)} descobertos", delta_color="off", delta_arrow="off")
+    m2.metric(f"Com {res.p} {alvo}", f"{fmt_num(res.pct_depois)}%",
+              delta=f"+{fmt_num(res.pct_depois - res.pct_antes)} p.p.", delta_color="normal")
+    m3.metric("Moradores SUS alcançados", f"+{fmt_int(res.ganho)}",
+              delta=f"{fmt_int(res.ganho / max(len(res.sites), 1))} por local", delta_color="off", delta_arrow="off")
+    if res.gap_guloso_pct is not None:
+        m4.metric("Heurística gulosa vs. ótimo", f"−{fmt_num(res.gap_guloso_pct, 2)}%",
+                  delta=f"resolvido em {fmt_num(res.tempo_s)} s", delta_color="off", delta_arrow="off")
+    else:
+        m4.metric("Tempo de solução", f"{fmt_num(res.tempo_s)} s", delta="heurística gulosa", delta_color="off", delta_arrow="off")
+
+    st_folium(
+        create_mclp_folium_map(res.sites, load_capital_ubs(), load_capital_districts_geo(), res.raio_m, unc, scenario),
+        height=560,
+        width=None,
+        returned_objects=[],
+        key=f"mclp_map_{scenario}_{p}_{radius_km}_{method}",
+    )
+    st.caption(
+        "🔴 Locais recomendados (número = ordem de prioridade) com o raio de cobertura · "
+        "🟠 setores SUS-dependentes hoje descobertos (3.000 mais populosos) · "
+        "🔵 UBS com turno noturno/24h · ⚪ demais UBS."
+    )
+
+    g1, g2 = st.columns([1.0, 1.15], gap="large")
+    with g1:
+        st.plotly_chart(create_mclp_curve_chart(res.curva, res.coberta_antes, res.demanda_total, res.p), width="stretch")
+    with g2:
+        cols = ["ordem"] + (["nome_fantasia"] if scenario == "turno_estendido" else []) + ["distrito", "ganho_pop", "ganho_acumulado"]
+        st.dataframe(
+            res.sites[[c for c in cols if c in res.sites.columns]].rename(
+                columns={"ordem": "#", "nome_fantasia": "UBS", "distrito": "Distrito",
+                         "ganho_pop": "Moradores alcançados", "ganho_acumulado": "Acumulado"}
+            ),
+            width="stretch",
+            hide_index=True,
+            height=340,
+        )
+    st.caption(
+        "Distância em linha reta (coerente com o E2SFCA); a fração SUS-dependente da ANS é municipal, aplicada "
+        "igualmente a todos os setores — áreas de renda alta podem ter demanda SUS superestimada."
+    )
 
 
 def navigate_to(page_name: str, city_name: str | None = None) -> None:
@@ -1682,13 +1797,20 @@ def render_capital_districts_page(
             "eliminando distorções de áreas desabitadas (Voronoi populacional) e viés de fronteira administrativa (MAUP via E2SFCA, Luo & Qi 2009)."
         )
 
-        tab_vor_pop, tab_e2sfca, tab_cap_lisa = st.tabs(
+        tab_vor_pop, tab_e2sfca, tab_cap_lisa, tab_mclp = st.tabs(
             [
                 "🗺️ Voronoi Ponderado por População (489 Células)",
                 "📐 E2SFCA & Efeito MAUP (27.301 Setores)",
                 "🧭 Autocorrelação Espacial LISA (96 Distritos)",
+                "📍 Onde Abrir Novas Salas (MCLP)",
             ]
         )
+
+        with tab_mclp:
+            if capital_demand_exists():
+                render_mclp_tab()
+            else:
+                st.info("Execute `python scripts/build_capital_location_allocation.py` para gerar a base de demanda por setor censitário.")
 
         with tab_vor_pop:
             vor_gdf = load_capital_voronoi_geo()
