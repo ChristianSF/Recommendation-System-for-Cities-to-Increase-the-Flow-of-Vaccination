@@ -1,0 +1,110 @@
+{
+  "updated_at_utc": "2026-11-29T17:25:22.481504+00:00",
+  "total_municipios_sp": 645,
+  "total_populacao_sp_2026": 46179008,
+  "total_ubs_sus_sp": 5293,
+  "total_ubs_noturnas_sp": 941,
+  "pni": {
+    "period": "out_2026",
+    "source_url": "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/PNI/csv/vacinacao_out_2026_csv.zip",
+    "total_rows_br": 11461395,
+    "total_doses_sp_local": 2412321,
+    "total_doses_sp_residentes": 2316475,
+    "municipios_sp_com_doses": 643,
+    "vaccine_column_used": "sg_imunobiologico"
+  },
+  "sources": {
+    "ibge_censo_2022": "https://servicodados.ibge.gov.br/api/v3/agregados/4714",
+    "ibge_populacao_2026": "https://servicodados.ibge.gov.br/api/v3/agregados/6579",
+    "ibge_pib_2023": "https://servicodados.ibge.gov.br/api/v3/agregados/5938",
+    "ibge_malha_sp": "https://servicodados.ibge.gov.br/api/v3/malhas/estados/35?intrarregiao=municipio&formato=application/vnd.geo+json&qualidade=intermediaria",
+    "cnes_ms": "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/CNES/cnes_estabelecimentos_csv.zip",
+    "pni_ms": "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/PNI/csv/vacinacao_out_2026_csv.zip",
+    "ibge_alfabetizacao_2022": "https://servicodados.ibge.gov.br/api/v3/agregados/9543",
+    "idhm_2010": "PNUD / IPEA / FJP (Censo 2010)",
+    "siconfi_dca": "https://apidatalake.tesouro.gov.br/ords/siconfi/tt/dca",
+    "srag_2026": "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/SRAG/2026/INFLUD26-23-11-2026.parquet",
+    "dengue_2026": "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/SINAN/Dengue/parquet/DENGBR26.parquet.zip",
+    "febre_amarela": "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/Febre+Amarela/fa_casoshumanos_1994-2026.csv",
+    "ripsa_meningococica": "https://demas-dados-abertos.s3.amazonaws.com/csv/ripsa015mb.csv.zip",
+    "ans_beneficiarios": "https://dadosabertos.ans.gov.br/FTP/PDA/informacoes_consolidadas_de_beneficiarios-024/202609/pda-024-icb-SP-2026_09.zip",
+    "ibge_setores_2022": "https://ftp.ibge.gov.br/Censos/Censo_Demografico_2022/Agregados_por_Setores_Censitarios/malha_com_atributos/setores/gpkg/UF/SP/SP_setores_CD2022.gpkg"
+  },
+  "enriched_at_utc": "2026-11-29T19:21:27.728131+00:00",
+  "siconfi_municipios_cobertos": 599,
+  "epidemiologia": {
+    "srag_2026_sp_total": 56971,
+    "srag_2026_sp_influenza": 8556,
+    "srag_2026_sp_covid": 1944,
+    "srag_2026_sp_vsr": 10644,
+    "dengue_2026_sp_casos": 75117,
+    "febre_amarela_24_26_humanos": 75,
+    "febre_amarela_24_26_epizootias": 82,
+    "meningococica_casos_2025": 311,
+    "meningite_nao_meningo_casos_2025": 3624,
+    "sarampo_casos_2025": 2,
+    "difteria_casos_2025": 6,
+    "tetano_acidental_casos_2025": 17,
+    "tetano_neonatal_casos_2025": 0,
+    "rubeola_casos_2025": 0,
+    "raiva_humana_casos_2025": 0,
+    "hepatite_b_taxa_100k_2024_mediana": 0.0,
+    "tuberculose_taxa_100k_2024_mediana": 22.8
+  },
+  "pni_por_ubs": {
+    "ubs_sus_vacinando": 4266,
+    "doses_aplicadas_em_ubs_sus": 2094973,
+    "linhas_ubs_vacinas": 110556
+  },
+  "ans": {
+    "competencia": "202609",
+    "source_url": "https://dadosabertos.ans.gov.br/FTP/PDA/informacoes_consolidadas_de_beneficiarios-024/202609/pda-024-icb-SP-2026_09.zip",
+    "total_rows_sp_csv": 5027288,
+    "med_rows_sp_csv": 3398940,
+    "municipios_sp_com_ans": 646,
+    "total_beneficiarios_med_sp": 18709845,
+    "total_beneficiarios_odonto_sp": 12537045,
+    "elapsed_s": 9.1,
+    "updated_at_utc": "2026-12-02T19:05:23.105803+00:00",
+    "populacao_sus_dependente_sp": 27470535,
+    "cobertura_privada_media_sp_pct": 40.51,
+    "municipios_acima_12k_hab_bruto": 34,
+    "municipios_acima_12k_hab_sus": 3
+  },
+  "capital_e2sfca": {
+    "codigo_ibge": "3550308",
+    "setores_total": 27301,
+    "setores_com_moradores": 26889,
+    "ubs_georreferenciadas": 492,
+    "celulas_voronoi_unicas": 489,
+    "d0_km": 3.0,
+    "bands": [
+      {
+        "max_km": 1.0,
+        "weight": 1.0
+      },
+      {
+        "max_km": 2.0,
+        "weight": 0.68
+      },
+      {
+        "max_km": 3.0,
+        "weight": 0.22
+      }
+    ],
+    "sus_dependent_ratio": 0.4955,
+    "dist_media_pop_km": 0.62,
+    "dist_p90_pop_km": 1.111,
+    "pct_pop_ate_1km": 86.04,
+    "pct_pop_acima_2km": 0.23,
+    "pct_pop_acima_3km_deserto": 0.05,
+    "e2sfca_medio_ubs_10k": 0.4131,
+    "e2sfca_medio_sus_ubs_10k": 0.8336,
+    "pct_pop_abaixo_meta_ms_bruto": 99.47,
+    "updated_at_utc": "2026-12-02T19:08:41.300956+00:00",
+    "spearman_hab_ubs_vs_e2sfca": -0.7675,
+    "spearman_pvalue": 0.0,
+    "benchmark_ubs_por_10k": 0.8333,
+    "elapsed_s": 2.1
+  }
+}

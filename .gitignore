@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Environment variables & secrets
+.env
+.streamlit/secrets.toml
+
+# Temporary ETL downloads & cache
+data/raw/
+img/map*.png
+img/convex_hull.png
+img/diagrama_voronoi.png
+mapas/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
