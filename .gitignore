@@ -19,6 +19,7 @@ img/diagrama_voronoi.png
 mapas/
 
 # IDE & OS
+.claude/
 .vscode/
 .idea/
 .DS_Store

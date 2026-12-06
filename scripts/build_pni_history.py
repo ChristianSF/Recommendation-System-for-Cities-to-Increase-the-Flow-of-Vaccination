@@ -254,14 +254,24 @@ def process_month(year: int, month: int, keep_zips: bool = False) -> dict | None
                         sp[c_vac].fillna("Não especificada").str.strip() if c_vac else "Não especificada"
                     )
 
-                    # Natureza SUS vs Privado
+                    # Natureza SUS vs Privado (evita classificar registros vazios/NaN como Privado)
                     if c_nat:
                         nat_u = sp[c_nat].fillna("").str.upper().str.strip()
-                        sp["_is_sus"] = (
-                            nat_u.str.contains("PUBLICA", na=False) | (nat_u == "1")
-                        ).astype(int)
-                        sp["_is_priv"] = (1 - sp["_is_sus"]).astype(int)
-                        sp["_nat_label"] = np.where(sp["_is_sus"] == 1, "SUS", "Privado")
+                        is_sus_mask = (
+                            nat_u.str.contains("PUBLICA|PÚBLICA|SEM FINS", regex=True, na=False)
+                            | (nat_u == "1")
+                        )
+                        is_priv_mask = (
+                            nat_u.str.contains("PRIVAD|EMPRESAR|LUCRATIV", regex=True, na=False)
+                            & ~nat_u.str.contains("SEM FINS", regex=False, na=False)
+                        ) | (nat_u == "2")
+                        sp["_is_sus"] = is_sus_mask.astype(int)
+                        sp["_is_priv"] = is_priv_mask.astype(int)
+                        sp["_nat_label"] = np.where(
+                            is_sus_mask,
+                            "SUS",
+                            np.where(is_priv_mask, "Privado", "Não informado"),
+                        )
                     else:
                         sp["_is_sus"] = 1
                         sp["_is_priv"] = 0
@@ -314,11 +324,11 @@ def process_month(year: int, month: int, keep_zips: bool = False) -> dict | None
                         for c_age in ("_a_0_4", "_a_5_11", "_a_12_17", "_a_18_59", "_a_60"):
                             sp[c_age] = 0
 
-                    # Gestante / Puérpera
+                    # Gestante / Puérpera (inclui grafia com acento PUÉRPERA)
                     if c_mat:
                         mu = sp[c_mat].fillna("").str.upper().str.strip()
                         sp["_is_gest"] = (
-                            mu.str.contains("GESTANTE|PUERP", na=False) | mu.isin(["2", "3"])
+                            mu.str.contains(r"GESTANTE|PU[EÉ]RP", regex=True, na=False) | mu.isin(["2", "3"])
                         ).astype(int)
                     else:
                         sp["_is_gest"] = 0
@@ -520,10 +530,19 @@ def main() -> None:
         if info:
             processed_log.append(info)
 
-    # Salva manifesto do histórico particionado
+    # Salva manifesto do histórico particionado descobrindo anos existentes dinamicamente
+    now_utc = datetime.now(timezone.utc)
+    max_year = max(max(years), now_utc.year)
+    mun_root = PNI_HIST_DIR / "municipios"
+    if mun_root.exists():
+        for p in mun_root.glob("ano=*"):
+            try:
+                max_year = max(max_year, int(p.name.split("=")[1]))
+            except (IndexError, ValueError):
+                pass
     done_partitions = [
         {"ano": y, "mes": m}
-        for y in range(2020, 2027)
+        for y in range(2020, max_year + 1)
         for m in range(1, 13)
         if _is_partition_done(y, m)
     ]

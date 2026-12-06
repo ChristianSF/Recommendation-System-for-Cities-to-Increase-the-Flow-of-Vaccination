@@ -205,7 +205,7 @@ def build_city_context_payload(
             "meningite_nao_meningo_2025_casos": _safe_int(city_row.get("meningite_nao_meningo_casos_2025")),
             "hepatite_b_2024_taxa_100k_hab": _safe_float(city_row.get("hepatite_b_taxa_100k_2024"), 2),
             "tuberculose_bcg_2024_taxa_100k_hab": _safe_float(city_row.get("tuberculose_taxa_100k_2024"), 2),
-            "sarampo_2024_casos": _safe_int(city_row.get("sarampo_casos_2025")),
+            "sarampo_2025_casos": _safe_int(city_row.get("sarampo_casos_2025")),
             "difteria_2025_casos": _safe_int(city_row.get("difteria_casos_2025")),
             "tetano_acidental_2025_casos": _safe_int(city_row.get("tetano_acidental_casos_2025")),
             "tetano_neonatal_2025_casos": _safe_int(city_row.get("tetano_neonatal_casos_2025")),

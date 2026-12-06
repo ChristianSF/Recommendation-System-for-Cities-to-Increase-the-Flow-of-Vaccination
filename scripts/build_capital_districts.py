@@ -290,11 +290,12 @@ def build_capital_analysis() -> pd.DataFrame:
         ubs_vac_sp["codigo_cnes"] = ubs_vac_sp["codigo_cnes"].str.strip().str.zfill(7)
         cnes_to_dist = joined_valid.set_index("codigo_cnes")["codigo_distrito_ibge"].to_dict()
         ubs_vac_sp["codigo_distrito_ibge"] = ubs_vac_sp["codigo_cnes"].map(cnes_to_dist)
+        valid_vac = ubs_vac_sp.dropna(subset=["codigo_distrito_ibge"])
         dist_vac_counters: dict[int, Counter[str]] = defaultdict(Counter)
         for d_id, vac_name, cnt in zip(
-            ubs_vac_sp["codigo_distrito_ibge"].dropna().astype(int),
-            ubs_vac_sp["vacina"],
-            ubs_vac_sp["doses"],
+            valid_vac["codigo_distrito_ibge"].astype(int),
+            valid_vac["vacina"],
+            valid_vac["doses"],
         ):
             dist_vac_counters[d_id][str(vac_name)] += int(cnt)
         for d_id, counter in dist_vac_counters.items():
@@ -357,10 +358,20 @@ def build_capital_analysis() -> pd.DataFrame:
         "top_vacinas_distrito",
     ]
     df_out = pd.DataFrame(gdf[out_cols]).sort_values("ranking_prioridade").reset_index(drop=True)
+    geo_out = gdf[out_cols + ["geometry"]].copy()
+
+    # Preserva colunas E2SFCA já calculadas (evita ocultação das abas avançadas ao rodar este script isolado)
+    if CAPITAL_DISTRICTS_CSV.exists():
+        prev_df = pd.read_csv(CAPITAL_DISTRICTS_CSV, encoding="utf-8")
+        extra_cols = [c for c in prev_df.columns if c not in out_cols and c != "codigo_distrito_ibge"]
+        if extra_cols and "codigo_distrito_ibge" in prev_df.columns:
+            extra_sub = prev_df[["codigo_distrito_ibge"] + extra_cols].drop_duplicates(subset=["codigo_distrito_ibge"])
+            df_out = df_out.merge(extra_sub, on="codigo_distrito_ibge", how="left")
+            geo_out = geo_out.merge(extra_sub, on="codigo_distrito_ibge", how="left")
+
     df_out.to_csv(CAPITAL_DISTRICTS_CSV, index=False, encoding="utf-8")
 
     # Salva GeoJSON simplificado (~50m) para carregamento ultrarrápido no Folium/Plotly
-    geo_out = gdf[out_cols + ["geometry"]].copy()
     geo_out["geometry"] = geo_out["geometry"].simplify(tolerance=0.0003, preserve_topology=True)
     geo_out.to_file(CAPITAL_DISTRICTS_GEOJSON, driver="GeoJSON")
 

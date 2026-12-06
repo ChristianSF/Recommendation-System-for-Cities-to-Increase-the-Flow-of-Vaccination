@@ -66,12 +66,13 @@ def download_file(url: str, dest: Path, force: bool = False) -> Path:
 
     print(f"  [download] Baixando {url} ...")
     t0 = time.time()
+    tmp_dest = dest.with_suffix(dest.suffix + ".part")
     with requests.get(url, stream=True, timeout=300, headers={"User-Agent": "Mozilla/5.0"}) as r:
         r.raise_for_status()
         total = int(r.headers.get("Content-Length", 0))
         downloaded = 0
         last_pct = -10
-        with open(dest, "wb") as f:
+        with open(tmp_dest, "wb") as f:
             for chunk in r.iter_content(chunk_size=2 * 1024 * 1024):
                 if not chunk:
                     continue
@@ -84,6 +85,7 @@ def download_file(url: str, dest: Path, force: bool = False) -> Path:
                         speed = downloaded / 1e6 / elapsed
                         print(f"    -> {pct}% ({downloaded/1e6:.1f}/{total/1e6:.1f} MB | {speed:.1f} MB/s)")
                         last_pct = pct
+    tmp_dest.replace(dest)
 
     elapsed = time.time() - t0
     print(f"  [ok] Salvo em {dest.name} ({dest.stat().st_size / 1e6:.1f} MB em {elapsed:.1f}s)")
@@ -363,9 +365,9 @@ def process_pni_vaccination(period: str = "out_2026", force_download: bool = Fal
                     mask_sp_est = pd.Series(False, index=chunk.index)
 
                 sp_est = chunk[mask_sp_est]
-                if not sp_est.empty:
+                if not sp_est.empty and col_mun_estab:
                     total_rows_sp += len(sp_est)
-                    mun_codes = sp_est[col_mun_estab].str.slice(0, 6)
+                    mun_codes = sp_est[col_mun_estab].fillna("").str.strip().str.slice(0, 6)
                     vc_local = mun_codes.value_counts()
                     for m_str, cnt in vc_local.items():
                         if m_str.isdigit():
@@ -517,23 +519,46 @@ def build_unified_dataset(
     merged["ranking_sp_fluxo"] = merged["doses_por_1000_hab"].rank(ascending=False, method="min").astype(int)
 
     DATA_PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+    # Preserva colunas ANS já enriquecidas para evitar perda ao reexecutar apenas o ETL base
+    if MUNICIPIOS_FILE.exists():
+        prev_mun = pd.read_csv(MUNICIPIOS_FILE, encoding="utf-8")
+        ans_cols = [
+            c
+            for c in (
+                "beneficiarios_ans_med",
+                "beneficiarios_ans_odonto",
+                "cobertura_privada_ans_bruta_pct",
+                "cobertura_privada_ans_pct",
+                "populacao_sus_dependente",
+                "hab_sus_por_ubs",
+            )
+            if c in prev_mun.columns and c not in merged.columns
+        ]
+        if ans_cols and "codigo_ibge" in prev_mun.columns:
+            merged = merged.merge(prev_mun[["codigo_ibge"] + ans_cols], on="codigo_ibge", how="left")
     merged.to_csv(MUNICIPIOS_FILE, index=False, encoding="utf-8")
 
-    metadata = {
-        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "total_municipios_sp": int(len(merged)),
-        "total_populacao_sp_2026": int(merged["populacao_estimada_2026"].sum()),
-        "total_ubs_sus_sp": int(merged["total_ubs_cnes"].sum()),
-        "total_ubs_noturnas_sp": int(merged["ubs_turno_noturno"].sum()),
-        "pni": pni_stats,
-        "sources": {
+    prev_meta = json.loads(METADATA_FILE.read_text(encoding="utf-8")) if METADATA_FILE.exists() else {}
+    sources = dict(prev_meta.get("sources", {}))
+    sources.update(
+        {
             "ibge_censo_2022": "https://servicodados.ibge.gov.br/api/v3/agregados/4714",
             "ibge_populacao_2026": "https://servicodados.ibge.gov.br/api/v3/agregados/6579",
             "ibge_pib_2023": "https://servicodados.ibge.gov.br/api/v3/agregados/5938",
             "ibge_malha_sp": IBGE_MALHA_SP_URL,
             "cnes_ms": CNES_ZIP_URL,
             "pni_ms": pni_stats["source_url"],
-        },
+        }
+    )
+    metadata = {
+        **prev_meta,
+        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "total_municipios_sp": int(len(merged)),
+        "total_populacao_sp_2026": int(merged["populacao_estimada_2026"].sum()),
+        "total_ubs_sus_sp": int(merged["total_ubs_cnes"].sum()),
+        "total_ubs_noturnas_sp": int(merged["ubs_turno_noturno"].sum()),
+        "pni": pni_stats,
+        "sources": sources,
     }
     METADATA_FILE.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"  [ok] Tabela unificada salva em {MUNICIPIOS_FILE.name} ({len(merged)} linhas, {len(merged.columns)} colunas)")
@@ -588,7 +613,7 @@ def main() -> None:
 
     from scripts.enrich_data import enrich_municipios
 
-    enrich_municipios(force_siconfi=args.force_download)
+    enrich_municipios(force_siconfi=args.force_download, pni_period=args.pni_period)
     print(f"\nETL completo concluído com sucesso em {time.time() - t_start:.1f}s!")
 
 

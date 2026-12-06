@@ -26,6 +26,9 @@ CAPITAL_DISTRICTS_FILE = DATA_PROCESSED_DIR / "sp_capital_distritos.csv"
 CAPITAL_DISTRICTS_GEOJSON = DATA_PROCESSED_DIR / "sp_capital_distritos.geojson"
 CAPITAL_UBS_FILE = DATA_PROCESSED_DIR / "sp_capital_ubs_distrito.csv"
 CAPITAL_VORONOI_GEOJSON = DATA_PROCESSED_DIR / "sp_capital_voronoi_ubs.geojson"
+CAPITAL_DEMAND_FILE = DATA_PROCESSED_DIR / "sp_capital_demanda_setores.parquet"
+CAPITAL_LOCATION_DIR = DATA_PROCESSED_DIR / "localizacao"
+CAPITAL_MCLP_EXTENDED_HOURS_FILE = CAPITAL_LOCATION_DIR / "turno_estendido_p10_r1500.csv"
 
 # Histórico particionado (ano/mes) do PNI 2020–2026 em Parquet
 PNI_HIST_DIR = DATA_PROCESSED_DIR / "pni_historico"
