@@ -10,8 +10,10 @@ import pandas as pd
 import streamlit as st
 
 from src.config import (
+    CAPITAL_DEMAND_FILE,
     CAPITAL_DISTRICTS_FILE,
     CAPITAL_DISTRICTS_GEOJSON,
+    CAPITAL_MCLP_EXTENDED_HOURS_FILE,
     CAPITAL_UBS_FILE,
     CAPITAL_VORONOI_GEOJSON,
     GEOJSON_FILE,
@@ -40,9 +42,6 @@ def capital_data_exists() -> bool:
     return CAPITAL_DISTRICTS_FILE.exists() and CAPITAL_DISTRICTS_GEOJSON.exists() and CAPITAL_UBS_FILE.exists()
 
 
-CAPITAL_DEMAND_FILE = CAPITAL_VORONOI_GEOJSON.parent / "sp_capital_demanda_setores.parquet"
-
-
 def capital_demand_exists() -> bool:
     """Verifica se a base de demanda por setor censitário (MCLP) da Capital já foi gerada."""
     return CAPITAL_DEMAND_FILE.exists()
@@ -52,6 +51,17 @@ def capital_demand_exists() -> bool:
 def load_capital_demand() -> pd.DataFrame:
     """Demanda por setor censitário IBGE 2022 da Capital (pop. 2026 e SUS-dependente, SIRGAS 2000)."""
     return pd.read_parquet(CAPITAL_DEMAND_FILE)
+
+
+@st.cache_data(show_spinner=False)
+def load_mclp_extended_hours_priority() -> pd.DataFrame:
+    """Carrega (se existir) o Top 10 MCLP de UBS prioritárias para extensão de turno noturno na Capital."""
+    if not CAPITAL_MCLP_EXTENDED_HOURS_FILE.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(CAPITAL_MCLP_EXTENDED_HOURS_FILE, encoding="utf-8", dtype={"codigo_cnes": str})
+    if "codigo_cnes" in df.columns:
+        df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
+    return df
 
 
 def capital_voronoi_exists() -> bool:
@@ -69,9 +79,32 @@ def load_municipios() -> pd.DataFrame:
 
 @st.cache_data(show_spinner=False)
 def load_ubs() -> pd.DataFrame:
-    """Carrega as UBS e Postos de Saúde ativos no SUS em SP (CNES)."""
+    """Carrega as UBS e Postos de Saúde ativos no SUS em SP (CNES).
+
+    Quando a base refinada da Capital (GeoSampa WFS) existe, substitui as coordenadas
+    brutas do CNES pelas coordenadas corrigidas para as UBS do município de São Paulo.
+    """
     df = pd.read_csv(UBS_FILE, encoding="utf-8", dtype={"codigo_cnes": str, "cep": str})
+    df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
     df["atende_noite"] = df["atende_noite"].astype(bool)
+
+    if CAPITAL_UBS_FILE.exists():
+        cap = pd.read_csv(
+            CAPITAL_UBS_FILE,
+            encoding="utf-8",
+            usecols=lambda c: c in {"codigo_cnes", "latitude", "longitude"},
+            dtype={"codigo_cnes": str},
+        )
+        if {"codigo_cnes", "latitude", "longitude"}.issubset(cap.columns):
+            cap["codigo_cnes"] = cap["codigo_cnes"].astype(str).str.zfill(7)
+            cap = cap.dropna(subset=["latitude", "longitude"]).drop_duplicates(subset=["codigo_cnes"])
+            lat_map = cap.set_index("codigo_cnes")["latitude"]
+            lon_map = cap.set_index("codigo_cnes")["longitude"]
+            matched = df["codigo_cnes"].isin(lat_map.index)
+            if matched.any():
+                df.loc[matched, "latitude"] = df.loc[matched, "codigo_cnes"].map(lat_map).astype(float)
+                df.loc[matched, "longitude"] = df.loc[matched, "codigo_cnes"].map(lon_map).astype(float)
+
     return df
 
 
@@ -161,17 +194,48 @@ def load_capital_moran_lisa(metric_col: str, permutations: int = 999) -> tuple[g
     return dist_gdf, res
 
 
+_PNI_HIST_EMPTY_COLUMNS: dict[str, list[str]] = {
+    "municipios": [
+        "ano", "mes", "codigo_ibge_6", "doses_total", "doses_residentes", "saldo_fluxo",
+        "doses_sus", "doses_privado", "doses_rotina", "doses_campanha", "doses_especial",
+        "doses_dia_util", "doses_fim_de_semana", "doses_0_4", "doses_5_11", "doses_12_17",
+        "doses_18_59", "doses_60_mais", "doses_gestante_puerpera", "doses_d1",
+        "doses_d2_d3", "doses_reforco", "doses_unica", "estabelecimentos_vacinando",
+        "atraso_medio_rnds_dias",
+    ],
+    "ubs": [
+        "ano", "mes", "codigo_ibge_6", "codigo_cnes", "natureza", "tipo_estabelecimento",
+        "doses_total", "doses_rotina", "doses_campanha", "doses_fim_de_semana",
+        "doses_0_4", "doses_5_11", "doses_12_17", "doses_18_59", "doses_60_mais",
+        "doses_gestante_puerpera",
+    ],
+    "vacinas_mun": ["ano", "mes", "codigo_ibge_6", "vacina", "doses"],
+    "vacinas_ubs": ["ano", "mes", "codigo_ibge_6", "codigo_cnes", "vacina", "doses"],
+}
+
+
 def pni_history_exists() -> bool:
     """Verifica se existe ao menos uma partição pronta no histórico PNI (2020–2026)."""
     mun_dir = PNI_HIST_DIR / "municipios"
     return mun_dir.exists() and any(mun_dir.rglob("*.parquet"))
 
 
-def _read_partitioned_parquet(table_name: str) -> pd.DataFrame:
-    files = sorted((PNI_HIST_DIR / table_name).rglob("*.parquet"))
+def _read_partitioned_parquet(table_name: str, filters: list | None = None) -> pd.DataFrame:
+    tbl_dir = PNI_HIST_DIR / table_name
+    empty_cols = _PNI_HIST_EMPTY_COLUMNS.get(table_name, [])
+    if not tbl_dir.exists():
+        return pd.DataFrame(columns=empty_cols)
+    files = sorted(tbl_dir.rglob("*.parquet"))
     if not files:
-        return pd.DataFrame()
-    return pd.concat([pd.read_parquet(p) for p in files], ignore_index=True)
+        return pd.DataFrame(columns=empty_cols)
+    frames = []
+    for p in files:
+        part = pd.read_parquet(p, filters=filters)
+        if not part.empty:
+            frames.append(part)
+    if not frames:
+        return pd.DataFrame(columns=empty_cols)
+    return pd.concat(frames, ignore_index=True)
 
 
 @st.cache_data(show_spinner=False, ttl=120)
@@ -199,6 +263,18 @@ def load_pni_hist_vacinas_mun() -> pd.DataFrame:
 def load_pni_hist_vacinas_ubs() -> pd.DataFrame:
     """Carrega todas as partições ano/mês prontas da tabela histórica vacina × posto (CNES)."""
     df = _read_partitioned_parquet("vacinas_ubs")
+    if not df.empty and "codigo_cnes" in df.columns:
+        df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
+    return df
+
+
+@st.cache_data(show_spinner=False, ttl=300)
+def load_pni_hist_vacinas_for_ubs(codigo_cnes: str) -> pd.DataFrame:
+    """Carrega o histórico de vacinas de uma única UBS usando filtro Parquet (evita carregar 2,6M+ linhas)."""
+    cnes_7 = str(codigo_cnes).strip().zfill(7)
+    cnes_unpadded = cnes_7.lstrip("0") or "0"
+    candidates = sorted({cnes_7, cnes_unpadded})
+    df = _read_partitioned_parquet("vacinas_ubs", filters=[("codigo_cnes", "in", candidates)])
     if not df.empty and "codigo_cnes" in df.columns:
         df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
     return df

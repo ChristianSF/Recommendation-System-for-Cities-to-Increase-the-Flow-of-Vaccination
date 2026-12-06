@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 import branca.colormap as cm
 import folium
 import numpy as np
@@ -11,9 +13,52 @@ import plotly.graph_objects as go
 from src.geo_analysis import SpatialAnalysisResult
 
 
+def _clean_str(val: object, default: str = "Não informado") -> str:
+    """Converte campo textual tratando None/NaN/string vazia sem exibir 'nan'."""
+    if val is None or pd.isna(val):
+        return default
+    s = str(val).strip()
+    if not s or s.lower() == "nan":
+        return default
+    return s
+
+
+def _esc(val: object, default: str = "Não informado") -> str:
+    """Limpa e escapa HTML de qualquer texto inserido em popups/tooltips Folium."""
+    return html.escape(_clean_str(val, default))
+
+
+def _safe_int(val: object, default: int = 0) -> int:
+    if val is None or pd.isna(val):
+        return default
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(val: object, default: float = 0.0) -> float:
+    if val is None or pd.isna(val):
+        return default
+    try:
+        f = float(val)
+        return f if np.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _fmt_address(row: pd.Series) -> str:
+    logr = _clean_str(row.get("logradouro"), "")
+    num = _clean_str(row.get("numero"), "")
+    addr = f"{logr}, {num}".strip(", ")
+    return html.escape(addr) if addr else "Não informado"
+
+
 def create_city_folium_map(city_name: str, spatial: SpatialAnalysisResult) -> folium.Map:
     """Constrói mapa Folium interativo com limite municipal, Voronoi recortado, Fecho Convexo e UBS."""
     poly = spatial.city_polygon_wgs84
+    if poly is None or getattr(poly, "is_empty", False):
+        return folium.Map(location=[-23.55, -46.63], zoom_start=7, tiles="OpenStreetMap", control_scale=True)
     minx, miny, maxx, maxy = poly.bounds
     center_lat = (miny + maxy) / 2.0
     center_lon = (minx + maxx) / 2.0
@@ -35,7 +80,7 @@ def create_city_folium_map(city_name: str, spatial: SpatialAnalysisResult) -> fo
             "weight": 2.2,
             "fillOpacity": 0.04,
         },
-        tooltip=f"Município: {city_name} ({spatial.city_area_km2:,.1f} km²)",
+        tooltip=f"Município: {_esc(city_name)} ({spatial.city_area_km2:,.1f} km²)",
     ).add_to(boundary_group)
     boundary_group.add_to(m)
 
@@ -57,7 +102,7 @@ def create_city_folium_map(city_name: str, spatial: SpatialAnalysisResult) -> fo
 
         vor_group = folium.FeatureGroup(name="Células de Voronoi (Área de Abrangência)", show=True)
         for _, row in vor_gdf.iterrows():
-            area_val = float(row["area_km2"])
+            area_val = _safe_float(row.get("area_km2"), 0.0)
             fill_hex = colormap(area_val)
             folium.GeoJson(
                 data=row.geometry.__geo_interface__,
@@ -67,7 +112,7 @@ def create_city_folium_map(city_name: str, spatial: SpatialAnalysisResult) -> fo
                     "weight": 1.0,
                     "fillOpacity": 0.35,
                 },
-                tooltip=f"<b>{row['ubs_nome']}</b><br>Área de influência: {area_val:,.2f} km²",
+                tooltip=f"<b>{_esc(row.get('ubs_nome'), 'UBS')}</b><br>Área de influência: {area_val:,.2f} km²",
             ).add_to(vor_group)
         vor_group.add_to(m)
 
@@ -100,17 +145,19 @@ def create_city_folium_map(city_name: str, spatial: SpatialAnalysisResult) -> fo
             color = "#059669" if is_night else "#0284C7"
             badge = "Turno Estendido / 24h" if is_night else "Turno Diurno"
 
-            endereco = f"{row.get('logradouro', '')}, {row.get('numero', '')}".strip(", ")
-            bairro = str(row.get("bairro", "") or "Não informado")
-            turno = str(row.get("turno_atendimento", "") or "Não informado")
-            cnes = str(row.get("codigo_cnes", ""))
-            tel = str(row.get("telefone", "") or "Não informado")
-            doses_ubs = int(row.get("doses_aplicadas_mes", 0) or 0)
-            top_vacs_txt = str(row.get("top_vacinas_resumo", "") or "Sem registros no período")
+            nome_esc = _esc(row.get("nome_fantasia"), "UBS")
+            endereco = _fmt_address(row)
+            bairro = _esc(row.get("bairro"), "Não informado")
+            turno = _esc(row.get("turno_atendimento"), "Não informado")
+            cnes = _esc(row.get("codigo_cnes"), "")
+            tipo = _esc(row.get("tipo_unidade"), "UBS")
+            tel = _esc(row.get("telefone"), "Não informado")
+            doses_ubs = _safe_int(row.get("doses_aplicadas_mes"), 0)
+            top_vacs_txt = _esc(row.get("top_vacinas_resumo"), "Sem registros no período")
 
             popup_html = f"""
             <div style="font-family: sans-serif; min-width: 245px; font-size: 12.5px;">
-                <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">{row['nome_fantasia']}</div>
+                <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">{nome_esc}</div>
                 <span style="background: {color}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px;">
                     {badge}
                 </span>
@@ -119,7 +166,7 @@ def create_city_folium_map(city_name: str, spatial: SpatialAnalysisResult) -> fo
                 </span>
                 <hr style="margin: 6px 0; border: none; border-top: 1px solid #E2E8F0;">
                 <b>CNES:</b> {cnes}<br>
-                <b>Tipo:</b> {row.get('tipo_unidade', 'UBS')}<br>
+                <b>Tipo:</b> {tipo}<br>
                 <b>Endereço:</b> {endereco}<br>
                 <b>Bairro:</b> {bairro}<br>
                 <b>Turno:</b> {turno}<br>
@@ -138,7 +185,7 @@ def create_city_folium_map(city_name: str, spatial: SpatialAnalysisResult) -> fo
                 fill=True,
                 fill_color=color,
                 fill_opacity=0.92,
-                tooltip=f"{row['nome_fantasia']} | {doses_ubs:,} doses/mês ({badge})",
+                tooltip=f"{nome_esc} | {doses_ubs:,} doses/mês ({badge})",
                 popup=folium.Popup(popup_html, max_width=320),
             )
             marker.add_to(ubs_night_group if is_night else ubs_day_group)
@@ -788,12 +835,12 @@ def create_capital_districts_folium_map(
                 f"Dist. média: {float(row.get('dist_media_ubs_km', 0)):.2f} km"
             )
         tooltip_html = (
-            f"<b>{row['distrito']}</b> ({row['zona']} • Subpref. {row['subprefeitura']})<br>"
-            f"<b>{metric_label}:</b> {val_str}<br>"
-            f"Pop. Est. 2026: {int(row['populacao_estimada_2026']):,} ({row['densidade_demografica']:,.0f} hab./km²)<br>"
-            f"UBS SUS: {int(row['total_ubs'])} ({int(row['ubs_turno_noturno'])} noturnas) | Hab./UBS: {hab_ubs_str}<br>"
-            f"Doses/mês: {int(row['doses_aplicadas_mes']):,} ({row['doses_por_1000_hab']:.1f}/1k hab.)<br>"
-            f"Prioridade Distrital: {row['score_prioridade']:.1f}/100 ({row['faixa_prioridade']})"
+            f"<b>{_esc(row.get('distrito'), 'Distrito')}</b> ({_esc(row.get('zona'), '—')} • Subpref. {_esc(row.get('subprefeitura'), '—')})<br>"
+            f"<b>{_esc(metric_label)}:</b> {val_str}<br>"
+            f"Pop. Est. 2026: {_safe_int(row.get('populacao_estimada_2026')):,} ({_safe_float(row.get('densidade_demografica')):,.0f} hab./km²)<br>"
+            f"UBS SUS: {_safe_int(row.get('total_ubs'))} ({_safe_int(row.get('ubs_turno_noturno'))} noturnas) | Hab./UBS: {hab_ubs_str}<br>"
+            f"Doses/mês: {_safe_int(row.get('doses_aplicadas_mes')):,} ({_safe_float(row.get('doses_por_1000_hab')):.1f}/1k hab.)<br>"
+            f"Prioridade Distrital: {_safe_float(row.get('score_prioridade')):.1f}/100 ({_esc(row.get('faixa_prioridade'), '—')})"
             f"{e2_extra}"
         )
 
@@ -818,18 +865,21 @@ def create_capital_districts_folium_map(
             is_night = bool(u.get("atende_noite", False))
             color = "#059669" if is_night else "#0284C7"
             badge = "Turno Estendido / 24h" if is_night else "Turno Diurno"
-            doses_u = int(u.get("doses_aplicadas_mes", 0) or 0)
+            doses_u = _safe_int(u.get("doses_aplicadas_mes"), 0)
+            u_nome = _esc(u.get("nome_fantasia"), "UBS")
+            u_dist = _esc(u.get("distrito"), "—")
+            u_zona = _esc(u.get("zona"), "—")
             popup_html = f"""
             <div style="font-family: sans-serif; min-width: 240px; font-size: 12.5px;">
-                <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">{u['nome_fantasia']}</div>
+                <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">{u_nome}</div>
                 <span style="background: {color}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px;">{badge}</span>
                 <span style="background: #0F172A; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-left: 4px;">{doses_u:,} doses/mês</span>
                 <hr style="margin: 6px 0; border: none; border-top: 1px solid #E2E8F0;">
-                <b>Distrito:</b> {u['distrito']} ({u['zona']})<br>
-                <b>CNES:</b> {u['codigo_cnes']}<br>
-                <b>Bairro:</b> {u.get('bairro', '')}<br>
-                <b>Turno:</b> {u.get('turno_atendimento', '')}<br>
-                <b>Top vacinas:</b> {u.get('top_vacinas_resumo', '')}
+                <b>Distrito:</b> {u_dist} ({u_zona})<br>
+                <b>CNES:</b> {_esc(u.get('codigo_cnes'), '')}<br>
+                <b>Bairro:</b> {_esc(u.get('bairro'), 'Não informado')}<br>
+                <b>Turno:</b> {_esc(u.get('turno_atendimento'), 'Não informado')}<br>
+                <b>Top vacinas:</b> {_esc(u.get('top_vacinas_resumo'), 'Sem registros no período')}
             </div>
             """
             marker = folium.CircleMarker(
@@ -840,7 +890,7 @@ def create_capital_districts_folium_map(
                 fill=True,
                 fill_color=color,
                 fill_opacity=0.92,
-                tooltip=f"{u['nome_fantasia']} ({u['distrito']}) | {doses_u:,} doses/mês",
+                tooltip=f"{u_nome} ({u_dist}) | {doses_u:,} doses/mês",
                 popup=folium.Popup(popup_html, max_width=310),
             )
             marker.add_to(ubs_night if is_night else ubs_day)
@@ -863,14 +913,18 @@ def create_capital_zones_chart(distritos_df: pd.DataFrame) -> go.Figure:
     """Compara as 5 Zonas da Capital em Hab./UBS e Ritmo Vacinal (doses/1.000 hab.)."""
     from plotly.subplots import make_subplots
 
+    if distritos_df.empty:
+        return go.Figure()
     z = distritos_df.groupby("zona", as_index=False).agg(
         pop=("populacao_estimada_2026", "sum"),
         ubs=("total_ubs", "sum"),
         noturnas=("ubs_turno_noturno", "sum"),
         doses=("doses_aplicadas_mes", "sum"),
     )
+    if z.empty:
+        return go.Figure()
     z["hab_por_ubs"] = (z["pop"] / z["ubs"].clip(lower=1)).round(0)
-    z["doses_por_1k"] = (z["doses"] / z["pop"] * 1000.0).round(1)
+    z["doses_por_1k"] = (z["doses"] / z["pop"].clip(lower=1) * 1000.0).round(1)
     z = z.sort_values("hab_por_ubs", ascending=False)
 
     fig = make_subplots(specs=[[{"secondary_y": True}]])
@@ -905,14 +959,18 @@ def create_capital_zones_chart(distritos_df: pd.DataFrame) -> go.Figure:
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         margin=dict(t=65, b=35, l=40, r=40),
     )
-    fig.update_yaxes(title_text="Habitantes por UBS", secondary_y=False, range=[0, z["hab_por_ubs"].max() * 1.25])
-    fig.update_yaxes(title_text="Doses / 1.000 hab.", secondary_y=True, range=[0, z["doses_por_1k"].max() * 1.35])
+    max_hab = max(float(z["hab_por_ubs"].max()), 1.0)
+    max_doses = max(float(z["doses_por_1k"].max()), 1.0)
+    fig.update_yaxes(title_text="Habitantes por UBS", secondary_y=False, range=[0, max_hab * 1.25])
+    fig.update_yaxes(title_text="Doses / 1.000 hab.", secondary_y=True, range=[0, max_doses * 1.35])
     return fig
 
 
 def create_capital_overload_scatter(distritos_df: pd.DataFrame) -> go.Figure:
     """Dispersão dos 96 distritos: Habitantes/UBS × Doses médias por UBS ativa (colorido por Zona)."""
     df = distritos_df.dropna(subset=["hab_por_ubs"]).copy()
+    if df.empty:
+        return go.Figure()
     zona_colors = {
         "Zona Leste": "#0284C7",
         "Zona Sul": "#059669",
@@ -1309,14 +1367,14 @@ def create_capital_voronoi_folium_map(
             val_str = f"{float(val):.2f} km" if "km" in metric_col else f"{int(round(float(val))):,}"
 
         tooltip_html = (
-            f"<b>{row['nome_fantasia']}</b> ({row['distrito']} • {row['zona']})<br>"
-            f"<b>{metric_label}:</b> {val_str}<br>"
-            f"População Voronoi 2026: <b>{int(row['populacao_voronoi_2026']):,}</b> "
-            f"(SUS-dep: {int(row['populacao_sus_voronoi']):,})<br>"
-            f"Setores Censitários: {int(row['setores_censitarios'])} | "
-            f"Área: {float(row['area_voronoi_km2']):.2f} km² (urbana: {float(row['area_urbana_km2']):.2f} km²)<br>"
-            f"Dist. média do morador à UBS: {float(row.get('dist_media_morador_km', 0)):.2f} km<br>"
-            f"Doses/mês (PNI): {int(row['doses_aplicadas_mes']):,} ({float(row['doses_por_1000_hab_voronoi']):.1f}/1k hab. Voronoi)"
+            f"<b>{_esc(row.get('nome_fantasia'), 'UBS')}</b> ({_esc(row.get('distrito'), '—')} • {_esc(row.get('zona'), '—')})<br>"
+            f"<b>{_esc(metric_label)}:</b> {val_str}<br>"
+            f"População Voronoi 2026: <b>{_safe_int(row.get('populacao_voronoi_2026')):,}</b> "
+            f"(SUS-dep: {_safe_int(row.get('populacao_sus_voronoi')):,})<br>"
+            f"Setores Censitários: {_safe_int(row.get('setores_censitarios'))} | "
+            f"Área: {_safe_float(row.get('area_voronoi_km2')):.2f} km² (urbana: {_safe_float(row.get('area_urbana_km2')):.2f} km²)<br>"
+            f"Dist. média do morador à UBS: {_safe_float(row.get('dist_media_morador_km')):.2f} km<br>"
+            f"Doses/mês (PNI): {_safe_int(row.get('doses_aplicadas_mes')):,} ({_safe_float(row.get('doses_por_1000_hab_voronoi')):.1f}/1k hab. Voronoi)"
         )
 
         folium.GeoJson(
@@ -1343,7 +1401,7 @@ def create_capital_voronoi_folium_map(
                 fill=True,
                 fill_color="#059669" if is_night else "#0F172A",
                 fill_opacity=0.9,
-                tooltip=f"{u['nome_fantasia']} ({u['distrito']})",
+                tooltip=f"{_esc(u.get('nome_fantasia'), 'UBS')} ({_esc(u.get('distrito'), '—')})",
             ).add_to(pts_group)
         pts_group.add_to(m)
 
@@ -1462,16 +1520,16 @@ def create_mclp_folium_map(
             weight=0,
             fill=True,
             fill_opacity=0.9,
-            tooltip=f"{u.get('nome_fantasia', 'UBS')}{' (noturno/24h)' if night else ''}",
+            tooltip=f"{_esc(u.get('nome_fantasia'), 'UBS')}{' (noturno/24h)' if night else ''}",
         ).add_to(ubs_layer)
     ubs_layer.add_to(fmap)
 
     sites_layer = folium.FeatureGroup(name="Locais recomendados (MCLP)", show=True)
     for _, s in sites_df.iterrows():
-        label = s.get("nome_fantasia") if scenario == "turno_estendido" else f"Nova sala #{int(s['ordem'])}"
+        label = _esc(s.get("nome_fantasia"), "UBS") if scenario == "turno_estendido" else f"Nova sala #{int(s['ordem'])}"
         popup = (
-            f"<b>#{int(s['ordem'])} — {label}</b><br>Distrito: {s.get('distrito', '—')}<br>"
-            f"Ganho: <b>{s['ganho_pop']:,.0f}</b> moradores SUS-dependentes".replace(",", ".")
+            f"<b>#{int(s['ordem'])} — {label}</b><br>Distrito: {_esc(s.get('distrito'), '—')}<br>"
+            f"Ganho: <b>{_safe_float(s.get('ganho_pop')):,.0f}</b> moradores SUS-dependentes".replace(",", ".")
         )
         folium.Circle(
             [s["latitude"], s["longitude"]],
@@ -1502,8 +1560,9 @@ def create_mclp_folium_map(
 
 def create_mclp_curve_chart(curva: pd.DataFrame, coberta_antes: float, demanda_total: float, p_sel: int) -> go.Figure:
     """Curva de retornos decrescentes: nº de locais × % da população SUS-dependente coberta."""
-    pct = (coberta_antes + curva["ganho_acumulado"]) / demanda_total * 100
-    pct0 = coberta_antes / demanda_total * 100
+    denom = demanda_total if demanda_total > 0 else 1.0
+    pct = (coberta_antes + curva["ganho_acumulado"]) / denom * 100
+    pct0 = coberta_antes / denom * 100
     x = [0] + curva["p"].tolist()
     y = [pct0] + pct.tolist()
     marg = [None] + curva["ganho_acumulado"].diff().fillna(curva["ganho_acumulado"]).tolist()
@@ -1538,8 +1597,8 @@ def create_ubs_detail_folium_map(
     voronoi_row: pd.Series | None = None,
 ) -> folium.Map:
     """Mapa Folium focado em uma UBS específica, com raios de 1 km/2 km, Voronoi (se disponível) e vizinhas."""
-    lat = float(ubs_row["latitude"])
-    lon = float(ubs_row["longitude"])
+    lat = _safe_float(ubs_row.get("latitude"), -23.55)
+    lon = _safe_float(ubs_row.get("longitude"), -46.63)
 
     m = folium.Map(
         location=[lat, lon],
@@ -1553,13 +1612,15 @@ def create_ubs_detail_folium_map(
     if voronoi_row is not None and voronoi_row.get("geometry") is not None:
         vor_geom = voronoi_row["geometry"]
         vor_group = folium.FeatureGroup(name="Área de Influência (Voronoi IBGE 2022)", show=True)
+        vor_dist = voronoi_row.get("dist_media_morador_km")
+        vor_dist_str = f"{float(vor_dist):.2f} km" if pd.notna(vor_dist) else "—"
         vor_tooltip = (
-            f"<b>Célula Voronoi — {ubs_row['nome_fantasia']}</b><br>"
-            f"População 2026: <b>{int(voronoi_row.get('populacao_voronoi_2026', 0)):,}</b> "
-            f"(SUS-dep.: {int(voronoi_row.get('populacao_sus_voronoi', 0)):,})<br>"
-            f"Área: {float(voronoi_row.get('area_voronoi_km2', 0)):.2f} km² | "
-            f"Setores IBGE: {int(voronoi_row.get('setores_censitarios', 0))}<br>"
-            f"Dist. média morador → UBS: {float(voronoi_row.get('dist_media_morador_km', 0)):.2f} km"
+            f"<b>Célula Voronoi — {_esc(ubs_row.get('nome_fantasia'), 'UBS')}</b><br>"
+            f"População 2026: <b>{_safe_int(voronoi_row.get('populacao_voronoi_2026')):,}</b> "
+            f"(SUS-dep.: {_safe_int(voronoi_row.get('populacao_sus_voronoi')):,})<br>"
+            f"Área: {_safe_float(voronoi_row.get('area_voronoi_km2')):.2f} km² | "
+            f"Setores IBGE: {_safe_int(voronoi_row.get('setores_censitarios'))}<br>"
+            f"Dist. média morador → UBS: {vor_dist_str}"
         )
         folium.GeoJson(
             data=vor_geom.__geo_interface__,
@@ -1599,21 +1660,24 @@ def create_ubs_detail_folium_map(
     if nearby_ubs_df is not None and not nearby_ubs_df.empty:
         near_group = folium.FeatureGroup(name="UBS vizinhas mais próximas", show=True)
         for _, nb in nearby_ubs_df.iterrows():
+            if pd.isna(nb.get("latitude")) or pd.isna(nb.get("longitude")):
+                continue
             is_night = bool(nb.get("atende_noite", False))
             color = "#059669" if is_night else "#0284C7"
             badge = "Turno Noturno/24h" if is_night else "Turno Diurno"
-            doses_nb = int(nb.get("doses_aplicadas_mes", 0) or 0)
-            dist_km = float(nb.get("distancia_km", 0.0) or 0.0)
-            end_nb = f"{nb.get('logradouro', '')}, {nb.get('numero', '')}".strip(", ")
+            doses_nb = _safe_int(nb.get("doses_aplicadas_mes"), 0)
+            dist_km = _safe_float(nb.get("distancia_km"), 0.0)
+            nb_nome = _esc(nb.get("nome_fantasia"), "UBS")
+            end_nb = _fmt_address(nb)
             nb_popup = f"""
             <div style="font-family: sans-serif; min-width: 220px; font-size: 12px;">
-                <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">{nb['nome_fantasia']}</div>
+                <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">{nb_nome}</div>
                 <span style="background: {color}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 10.5px;">{badge}</span>
                 <span style="background: #334155; color: white; padding: 2px 6px; border-radius: 4px; font-size: 10.5px; margin-left: 4px;">{dist_km:.2f} km</span>
                 <hr style="margin: 5px 0; border: none; border-top: 1px solid #E2E8F0;">
-                <b>CNES:</b> {nb.get('codigo_cnes', '')}<br>
+                <b>CNES:</b> {_esc(nb.get('codigo_cnes'), '')}<br>
                 <b>Endereço:</b> {end_nb}<br>
-                <b>Bairro:</b> {nb.get('bairro', '—')}<br>
+                <b>Bairro:</b> {_esc(nb.get('bairro'), 'Não informado')}<br>
                 <b>Doses/mês:</b> {doses_nb:,}
             </div>
             """
@@ -1625,7 +1689,7 @@ def create_ubs_detail_folium_map(
                 fill=True,
                 fill_color=color,
                 fill_opacity=0.9,
-                tooltip=f"{nb['nome_fantasia']} ({dist_km:.2f} km • {doses_nb:,} doses/mês)",
+                tooltip=f"{nb_nome} ({dist_km:.2f} km • {doses_nb:,} doses/mês)",
                 popup=folium.Popup(nb_popup, max_width=290),
             ).add_to(near_group)
         near_group.add_to(m)
@@ -1634,24 +1698,25 @@ def create_ubs_detail_folium_map(
     is_sel_night = bool(ubs_row.get("atende_noite", False))
     sel_badge = "Turno Noturno / 24h" if is_sel_night else "Turno Diurno"
     sel_color = "#059669" if is_sel_night else "#0284C7"
-    sel_end = f"{ubs_row.get('logradouro', '')}, {ubs_row.get('numero', '')}".strip(", ")
-    sel_doses = int(ubs_row.get("doses_aplicadas_mes", 0) or 0)
+    sel_nome = _esc(ubs_row.get("nome_fantasia"), "UBS")
+    sel_end = _fmt_address(ubs_row)
+    sel_doses = _safe_int(ubs_row.get("doses_aplicadas_mes"), 0)
     sel_popup = f"""
     <div style="font-family: sans-serif; min-width: 245px; font-size: 12.5px;">
-        <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">⭐ {ubs_row['nome_fantasia']}</div>
+        <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">⭐ {sel_nome}</div>
         <span style="background: {sel_color}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px;">{sel_badge}</span>
         <span style="background: #0F172A; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-left: 4px;">{sel_doses:,} doses/mês</span>
         <hr style="margin: 6px 0; border: none; border-top: 1px solid #E2E8F0;">
-        <b>CNES:</b> {ubs_row.get('codigo_cnes', '')}<br>
+        <b>CNES:</b> {_esc(ubs_row.get('codigo_cnes'), '')}<br>
         <b>Endereço:</b> {sel_end}<br>
-        <b>Bairro:</b> {ubs_row.get('bairro', '—')}<br>
-        <b>Telefone:</b> {ubs_row.get('telefone', 'Não informado') or 'Não informado'}<br>
-        <b>Turno:</b> {ubs_row.get('turno_atendimento', 'Não informado')}
+        <b>Bairro:</b> {_esc(ubs_row.get('bairro'), 'Não informado')}<br>
+        <b>Telefone:</b> {_esc(ubs_row.get('telefone'), 'Não informado')}<br>
+        <b>Turno:</b> {_esc(ubs_row.get('turno_atendimento'), 'Não informado')}
     </div>
     """
     folium.Marker(
         location=[lat, lon],
-        tooltip=f"UBS Selecionada: {ubs_row['nome_fantasia']}",
+        tooltip=f"UBS Selecionada: {sel_nome}",
         popup=folium.Popup(sel_popup, max_width=320),
         icon=folium.Icon(color="red", icon="plus-sign", prefix="glyphicon"),
     ).add_to(m)
@@ -1703,20 +1768,26 @@ def create_ubs_city_benchmark_chart(
 
     df = city_ubs_df.copy()
     df["_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
+    df["doses_aplicadas_mes"] = pd.to_numeric(df["doses_aplicadas_mes"], errors="coerce").fillna(0.0)
     sel_cnes = str(selected_cnes).zfill(7)
     sel_rows = df[df["_cnes"] == sel_cnes]
     if sel_rows.empty:
         return go.Figure()
 
-    sel_doses = float(sel_rows["doses_aplicadas_mes"].iloc[0] or 0)
-    sel_name = str(sel_rows["nome_fantasia"].iloc[0])
+    sel_doses = _safe_float(sel_rows["doses_aplicadas_mes"].iloc[0], 0.0)
 
     # Para municípios menores (<= 15 UBS), compara todas em barras horizontais destacando a selecionada
     if len(df) <= 15:
         df = df.sort_values("doses_aplicadas_mes", ascending=True)
         colors = ["#0F766E" if c == sel_cnes else "#CBD5E1" for c in df["_cnes"]]
-        labels = [
+        base_labels = [
             f"{str(n)[:32]}..." if len(str(n)) > 34 else str(n) for n in df["nome_fantasia"]
+        ]
+        # Desambigua rótulos repetidos com o CNES para evitar empilhamento indevido no Plotly
+        counts = pd.Series(base_labels).value_counts()
+        labels = [
+            f"{lbl} ({cnes})" if counts[lbl] > 1 else lbl
+            for lbl, cnes in zip(base_labels, df["_cnes"])
         ]
         fig = go.Figure(
             data=[
@@ -1725,7 +1796,7 @@ def create_ubs_city_benchmark_chart(
                     y=labels,
                     orientation="h",
                     marker_color=colors,
-                    text=[f"{int(v):,}" for v in df["doses_aplicadas_mes"]],
+                    text=[f"{int(round(v)):,}" for v in df["doses_aplicadas_mes"]],
                     textposition="outside",
                 )
             ]
@@ -1741,8 +1812,8 @@ def create_ubs_city_benchmark_chart(
         return fig
 
     # Para municípios maiores, mostra histograma da distribuição de carga com a UBS selecionada e mediana destacadas
-    med_val = float(df["doses_aplicadas_mes"].median())
-    mean_val = float(df["doses_aplicadas_mes"].mean())
+    med_val = _safe_float(df["doses_aplicadas_mes"].median(), 0.0)
+    mean_val = _safe_float(df["doses_aplicadas_mes"].mean(), 0.0)
     fig = go.Figure()
     fig.add_trace(
         go.Histogram(

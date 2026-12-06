@@ -148,14 +148,17 @@ def compute_municipality_census_e2sfca(
     )
 
     # 3. Distância mínima de cada setor até a UBS mais próxima (via cKDTree)
-    ubs_tree = cKDTree(ubs_xy)
-    nearest_dist_m, nearest_ubs_idx = ubs_tree.query(tract_xy, k=1)
-    nearest_dist_km = nearest_dist_m / 1000.0
+    if n_ubs > 0:
+        ubs_tree = cKDTree(ubs_xy)
+        nearest_dist_m, nearest_ubs_idx = ubs_tree.query(tract_xy, k=1)
+        nearest_dist_km = nearest_dist_m / 1000.0
+    else:
+        nearest_dist_km = np.full(n_tracts, np.nan, dtype=float)
 
     # 4. E2SFCA — Passo 1 (para cada UBS j, soma demanda ponderada dos setores k a <= d0)
     tract_tree = cKDTree(tract_xy)
     # Lista de índices de setores dentro de d0 para cada UBS
-    catchment_lists = tract_tree.query_ball_point(ubs_xy, r=d0_m)
+    catchment_lists = tract_tree.query_ball_point(ubs_xy, r=d0_m) if n_ubs > 0 else []
 
     r_j_unit = np.zeros(n_ubs, dtype=float)
     r_j_sus = np.zeros(n_ubs, dtype=float)
@@ -212,74 +215,134 @@ def compute_municipality_census_e2sfca(
     else:
         city_poly_m = unary_union(tracts_m.geometry)
 
-    # Polígonos de Voronoi recortados ao limite municipal
-    vor = Voronoi(unique_xy)
-    regions, vertices = _voronoi_finite_polygons_2d(vor)
-
-    # Associa cada setor censitário à célula de Voronoi mais próxima (matematicamente equivalente à pertinência em Voronoi euclidiano!)
-    unique_tree = cKDTree(unique_xy)
-    vor_dist_m, vor_cell_idx = unique_tree.query(tract_xy, k=1)
-
+    # Polígonos de Voronoi recortados ao limite municipal (requer >= 4 pontos distintos não-colineares)
     is_urban = tracts_m["SITUACAO"].astype(str).str.lower().str.contains("urb").to_numpy()
     tract_area_km2 = tracts_m["area_setor_km2"].to_numpy(dtype=float)
 
     vor_rows = []
     vor_geoms = []
-    for u_idx, region in enumerate(regions):
-        poly = Polygon(vertices[region])
-        if not poly.is_valid:
-            poly = poly.buffer(0)
-        clipped = poly.intersection(city_poly_m)
-        if clipped.is_empty:
-            continue
+    if len(unique_xy) >= 4:
+        try:
+            vor = Voronoi(unique_xy)
+            regions, vertices = _voronoi_finite_polygons_2d(vor)
 
-        member_ubs_idxs = coord_groups[unique_keys[u_idx]]
-        primary_j = member_ubs_idxs[0]
-        primary = ubs_m.iloc[primary_j]
+            # Associa cada setor censitário à célula de Voronoi mais próxima (equivalente à pertinência em Voronoi euclidiano)
+            unique_tree = cKDTree(unique_xy)
+            vor_dist_m, vor_cell_idx = unique_tree.query(tract_xy, k=1)
 
-        mask_t = vor_cell_idx == u_idx
-        p22_cell = float(pop_2022[mask_t].sum())
-        p26_cell = float(pop_2026[mask_t].sum())
-        psus_cell = float(pop_sus[mask_t].sum())
-        n_setores_cell = int(mask_t.sum())
-        area_urb_cell = float(tract_area_km2[mask_t & is_urban].sum())
-        dist_med_cell = (
-            float(np.average(vor_dist_m[mask_t] / 1000.0, weights=pop_2026[mask_t]))
-            if p26_cell > 0
-            else float(np.mean(vor_dist_m[mask_t] / 1000.0)) if n_setores_cell > 0 else np.nan
+            for u_idx, region in enumerate(regions):
+                poly = Polygon(vertices[region])
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                clipped = poly.intersection(city_poly_m)
+                if clipped.is_empty:
+                    continue
+
+                member_ubs_idxs = coord_groups[unique_keys[u_idx]]
+                primary_j = member_ubs_idxs[0]
+                primary = ubs_m.iloc[primary_j]
+
+                mask_t = vor_cell_idx == u_idx
+                p22_cell = float(pop_2022[mask_t].sum())
+                p26_cell = float(pop_2026[mask_t].sum())
+                psus_cell = float(pop_sus[mask_t].sum())
+                n_setores_cell = int(mask_t.sum())
+                area_urb_cell = float(tract_area_km2[mask_t & is_urban].sum())
+                dist_med_cell = (
+                    float(np.average(vor_dist_m[mask_t] / 1000.0, weights=pop_2026[mask_t]))
+                    if p26_cell > 0
+                    else float(np.mean(vor_dist_m[mask_t] / 1000.0)) if n_setores_cell > 0 else np.nan
+                )
+
+                n_units = len(member_ubs_idxs)
+                doses_cell = float(doses_ubs[member_ubs_idxs].sum())
+                has_night = bool(ubs_m.iloc[member_ubs_idxs].get("atende_noite", pd.Series(False)).fillna(False).any())
+                area_geo_km2 = float(clipped.area / 1e6)
+
+                vor_geoms.append(clipped)
+                vor_rows.append(
+                    {
+                        "codigo_cnes": str(primary.get("codigo_cnes", "")),
+                        "nome_fantasia": str(primary.get("nome_fantasia", f"UBS {u_idx}")),
+                        "distrito": str(primary.get("distrito", "")),
+                        "zona": str(primary.get("zona", "")),
+                        "n_ubs_no_local": n_units,
+                        "atende_noite": has_night,
+                        "doses_aplicadas_mes": int(round(doses_cell)),
+                        "area_voronoi_km2": round(area_geo_km2, 3),
+                        "area_urbana_km2": round(area_urb_cell, 3),
+                        "setores_censitarios": n_setores_cell,
+                        "populacao_voronoi_2022": int(round(p22_cell)),
+                        "populacao_voronoi_2026": int(round(p26_cell)),
+                        "populacao_sus_voronoi": int(round(psus_cell)),
+                        "hab_por_ubs_voronoi": round(p26_cell / n_units, 1),
+                        "hab_sus_por_ubs_voronoi": round(psus_cell / n_units, 1),
+                        "doses_por_1000_hab_voronoi": round((doses_cell / p26_cell) * 1000.0, 2) if p26_cell > 0 else 0.0,
+                        "dist_media_morador_km": round(dist_med_cell, 3) if np.isfinite(dist_med_cell) else np.nan,
+                        "e2sfca_demanda_ponderada": int(round(float(np.mean(weighted_pop_ubs[member_ubs_idxs])))),
+                        "e2sfca_r_j_por_10k": round(float(np.sum(r_j_unit[member_ubs_idxs])) * 10_000.0, 4),
+                    }
+                )
+        except Exception:
+            vor_rows = []
+            vor_geoms = []
+    elif 1 <= len(unique_xy) <= 3:
+        # Fallback sem tesselação Voronoi: aloca cada setor à UBS mais próxima e usa o limite municipal quando há 1 UBS
+        unique_tree = cKDTree(unique_xy)
+        vor_dist_m, vor_cell_idx = unique_tree.query(tract_xy, k=1)
+        if len(unique_xy) == 1:
+            member_ubs_idxs = coord_groups[unique_keys[0]]
+            primary = ubs_m.iloc[member_ubs_idxs[0]]
+            p22_cell = float(pop_2022.sum())
+            p26_cell = float(pop_2026.sum())
+            psus_cell = float(pop_sus.sum())
+            n_units = len(member_ubs_idxs)
+            doses_cell = float(doses_ubs[member_ubs_idxs].sum())
+            dist_med_cell = (
+                float(np.average(vor_dist_m / 1000.0, weights=pop_2026))
+                if p26_cell > 0
+                else float(np.mean(vor_dist_m / 1000.0)) if n_tracts > 0 else np.nan
+            )
+            vor_geoms.append(city_poly_m)
+            vor_rows.append(
+                {
+                    "codigo_cnes": str(primary.get("codigo_cnes", "")),
+                    "nome_fantasia": str(primary.get("nome_fantasia", "UBS 0")),
+                    "distrito": str(primary.get("distrito", "")),
+                    "zona": str(primary.get("zona", "")),
+                    "n_ubs_no_local": n_units,
+                    "atende_noite": bool(ubs_m.iloc[member_ubs_idxs].get("atende_noite", pd.Series(False)).fillna(False).any()),
+                    "doses_aplicadas_mes": int(round(doses_cell)),
+                    "area_voronoi_km2": round(float(city_poly_m.area / 1e6), 3),
+                    "area_urbana_km2": round(float(tract_area_km2[is_urban].sum()), 3),
+                    "setores_censitarios": int(n_tracts),
+                    "populacao_voronoi_2022": int(round(p22_cell)),
+                    "populacao_voronoi_2026": int(round(p26_cell)),
+                    "populacao_sus_voronoi": int(round(psus_cell)),
+                    "hab_por_ubs_voronoi": round(p26_cell / n_units, 1),
+                    "hab_sus_por_ubs_voronoi": round(psus_cell / n_units, 1),
+                    "doses_por_1000_hab_voronoi": round((doses_cell / p26_cell) * 1000.0, 2) if p26_cell > 0 else 0.0,
+                    "dist_media_morador_km": round(dist_med_cell, 3) if np.isfinite(dist_med_cell) else np.nan,
+                    "e2sfca_demanda_ponderada": int(round(float(np.mean(weighted_pop_ubs[member_ubs_idxs])))),
+                    "e2sfca_r_j_por_10k": round(float(np.sum(r_j_unit[member_ubs_idxs])) * 10_000.0, 4),
+                }
+            )
+
+    if vor_geoms:
+        voronoi_gdf_wgs84 = gpd.GeoDataFrame(vor_rows, geometry=vor_geoms, crs=METRIC_CRS).to_crs(WGS84_CRS)
+    else:
+        voronoi_gdf_wgs84 = gpd.GeoDataFrame(
+            columns=[
+                "codigo_cnes", "nome_fantasia", "distrito", "zona", "n_ubs_no_local",
+                "atende_noite", "doses_aplicadas_mes", "area_voronoi_km2", "area_urbana_km2",
+                "setores_censitarios", "populacao_voronoi_2022", "populacao_voronoi_2026",
+                "populacao_sus_voronoi", "hab_por_ubs_voronoi", "hab_sus_por_ubs_voronoi",
+                "doses_por_1000_hab_voronoi", "dist_media_morador_km", "e2sfca_demanda_ponderada",
+                "e2sfca_r_j_por_10k", "geometry",
+            ],
+            geometry="geometry",
+            crs=WGS84_CRS,
         )
-
-        n_units = len(member_ubs_idxs)
-        doses_cell = float(doses_ubs[member_ubs_idxs].sum())
-        has_night = bool(ubs_m.iloc[member_ubs_idxs].get("atende_noite", pd.Series(False)).fillna(False).any())
-        area_geo_km2 = float(clipped.area / 1e6)
-
-        vor_geoms.append(clipped)
-        vor_rows.append(
-            {
-                "codigo_cnes": str(primary.get("codigo_cnes", "")),
-                "nome_fantasia": str(primary.get("nome_fantasia", f"UBS {u_idx}")),
-                "distrito": str(primary.get("distrito", "")),
-                "zona": str(primary.get("zona", "")),
-                "n_ubs_no_local": n_units,
-                "atende_noite": has_night,
-                "doses_aplicadas_mes": int(round(doses_cell)),
-                "area_voronoi_km2": round(area_geo_km2, 3),
-                "area_urbana_km2": round(area_urb_cell, 3),
-                "setores_censitarios": n_setores_cell,
-                "populacao_voronoi_2022": int(round(p22_cell)),
-                "populacao_voronoi_2026": int(round(p26_cell)),
-                "populacao_sus_voronoi": int(round(psus_cell)),
-                "hab_por_ubs_voronoi": round(p26_cell / n_units, 1),
-                "hab_sus_por_ubs_voronoi": round(psus_cell / n_units, 1),
-                "doses_por_1000_hab_voronoi": round((doses_cell / p26_cell) * 1000.0, 2) if p26_cell > 0 else 0.0,
-                "dist_media_morador_km": round(dist_med_cell, 3) if np.isfinite(dist_med_cell) else np.nan,
-                "e2sfca_demanda_ponderada": int(round(float(np.mean(weighted_pop_ubs[member_ubs_idxs])))),
-                "e2sfca_r_j_por_10k": round(float(np.sum(r_j_unit[member_ubs_idxs])) * 10_000.0, 4),
-            }
-        )
-
-    voronoi_gdf_wgs84 = gpd.GeoDataFrame(vor_rows, geometry=vor_geoms, crs=METRIC_CRS).to_crs(WGS84_CRS)
 
     # 6. Tabela de saída por setor censitário (sem geometria p/ ser compacta e rápida)
     tracts_out = pd.DataFrame(

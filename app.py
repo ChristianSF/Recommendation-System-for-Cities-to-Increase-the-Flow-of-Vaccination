@@ -1,19 +1,25 @@
 """VacinaSP AI — Sistema Inteligente de Recomendação para Expansão do Fluxo de Vacinação (SP).
 
-Navegação em 3 etapas guiadas:
+Navegação em 5 páginas integradas:
 1. Início & Metodologia: explica visualmente Voronoi, Fecho Convexo (Convex Hull),
    Índice de Prioridade Vacinal (IPV 0–100), Eficiência Fiscal (SICONFI),
    Vigilância de 15 Doenças Imunopreveníveis e Google Gemini AI.
 2. Panorama Estadual (SP — 645 Municípios): mapa coroplético interativo de todo o estado,
    ranking de prioridade de investimento (IPV), filtros por porte populacional,
-   matriz de correlações (Spearman) e achados-chave do estudo.
+   ajuste ANS (população SUS-dependente), autocorrelação espacial (Moran's I / LISA) e
+   matriz de correlações (Spearman).
 3. Análise Municipal Detalhada: mapa Folium interativo com Voronoi recortado e
-   vacinas por posto (UBS), quadrante de eficiência fiscal, painel 15 doenças × vacinas,
-   benchmark kNN e Plano de Ação estruturado com Google Gemini AI.
+   vacinas por posto (UBS), série histórica 2020–2026, quadrante de eficiência fiscal,
+   painel 15 doenças × vacinas, benchmark kNN e Plano de Ação estruturado com Google Gemini AI.
+4. Consulta de UBS: busca por nome, CNES, bairro, endereço, CEP ou distrito entre todas as
+   UBS/Postos SUS de SP, com ficha CNES, mapa de entorno, Voronoi e histórico do posto.
+5. Capital SP (96 Distritos): recorte intra-municipal com coordenadas refinadas (GeoSampa),
+   Voronoi populacional, E2SFCA (setores censitários IBGE 2022), LISA distrital e otimização MCLP.
 """
 
 from __future__ import annotations
 
+import html
 import os
 import sys
 import unicodedata
@@ -26,6 +32,7 @@ if str(ROOT_DIR) not in sys.path:
 import numpy as np
 import pandas as pd
 import streamlit as st
+from shapely.geometry import Point
 from streamlit_folium import st_folium
 
 from src.config import DEFAULT_GEMINI_MODEL, GEMINI_MODELS
@@ -39,12 +46,13 @@ from src.data_loader import (
     load_capital_moran_lisa,
     load_capital_ubs,
     load_capital_voronoi_geo,
+    load_mclp_extended_hours_priority,
     load_metadata,
     load_municipios,
     load_pni_hist_municipios,
     load_pni_hist_ubs,
+    load_pni_hist_vacinas_for_ubs,
     load_pni_hist_vacinas_mun,
-    load_pni_hist_vacinas_ubs,
     load_pni_ubs_vaccines,
     load_pni_vaccines,
     load_sp_geometries,
@@ -161,6 +169,16 @@ def fmt_num(val, decimals: int = 1, suffix: str = "") -> str:
     if val is None or pd.isna(val):
         return "—"
     return f"{float(val):,.{decimals}f}{suffix}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _clean_text(val: object, default: str = "Não informado") -> str:
+    """Converte campo textual tratando None/NaN/string vazia sem exibir 'nan'."""
+    if val is None or pd.isna(val):
+        return default
+    s = str(val).strip()
+    if not s or s.lower() == "nan":
+        return default
+    return s
 
 
 @st.cache_data(show_spinner=False)
@@ -310,8 +328,11 @@ def cached_mclp(scenario: str, p: int, radius_m: float, method: str):
 
     # Setores descobertos (antes da intervenção) para o mapa — os 3.000 mais populosos
     dxy = demand[["x_m", "y_m"]].to_numpy()
-    dist, _ = cKDTree(ref_xy).query(dxy)
-    unc = demand[dist > radius_m].nlargest(3000, "pop_sus_2026")
+    if len(ref_xy) > 0:
+        dist, _ = cKDTree(ref_xy).query(dxy)
+        unc = demand[dist > radius_m].nlargest(3000, "pop_sus_2026")
+    else:
+        unc = demand.nlargest(3000, "pop_sus_2026")
     pts = gpd.GeoSeries(gpd.points_from_xy(unc["x_m"], unc["y_m"]), crs="EPSG:31983").to_crs("EPSG:4326")
     unc = unc.assign(latitude=pts.y.to_numpy(), longitude=pts.x.to_numpy())
     return res, unc
@@ -432,10 +453,11 @@ def _format_cep(val: object) -> str:
 
 @st.cache_data(show_spinner=False)
 def build_ubs_search_catalog(ubs_df: pd.DataFrame, municipios_df: pd.DataFrame) -> pd.DataFrame:
-    """Enriquece o cadastro CNES das 5.293 UBS de SP com dados municipais, distritais (Capital) e índices de busca."""
+    """Enriquece o cadastro CNES das UBS de SP com dados municipais, distritais (Capital) e índices de busca."""
     df = ubs_df.copy()
     df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
-    df["doses_aplicadas_mes"] = pd.to_numeric(df.get("doses_aplicadas_mes", 0), errors="coerce").fillna(0).astype(int)
+    doses_src = df["doses_aplicadas_mes"] if "doses_aplicadas_mes" in df.columns else pd.Series(0, index=df.index)
+    df["doses_aplicadas_mes"] = pd.to_numeric(doses_src, errors="coerce").fillna(0).astype(int)
 
     mun_cols = [
         c
@@ -473,6 +495,17 @@ def build_ubs_search_catalog(ubs_df: pd.DataFrame, municipios_df: pd.DataFrame) 
     df["total_ubs_mun"] = df.groupby("codigo_ibge_6")["codigo_cnes"].transform("count").astype(int)
 
     df["_name_norm"] = df["nome_fantasia"].map(_normalize_text)
+    doses_fmt = df["doses_aplicadas_mes"].map(fmt_int)
+    df["_select_label"] = (
+        df["nome_fantasia"].fillna("").astype(str)
+        + " — "
+        + df["municipio"].fillna("Não informado").astype(str)
+        + " (CNES "
+        + df["codigo_cnes"]
+        + " • "
+        + doses_fmt
+        + " doses)"
+    )
     search_parts = (
         df["nome_fantasia"].fillna("").astype(str)
         + " "
@@ -496,18 +529,6 @@ def build_ubs_search_catalog(ubs_df: pd.DataFrame, municipios_df: pd.DataFrame) 
     return df
 
 
-@st.cache_data(show_spinner=False)
-def load_mclp_extended_hours_priority() -> pd.DataFrame:
-    """Carrega (se existir) o Top 10 MCLP de UBS prioritárias para extensão de turno noturno na Capital."""
-    path = ROOT_DIR / "data" / "processed" / "localizacao" / "turno_estendido_p10_r1500.csv"
-    if not path.exists():
-        return pd.DataFrame()
-    df = pd.read_csv(path, dtype={"codigo_cnes": str})
-    if "codigo_cnes" in df.columns:
-        df["codigo_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
-    return df
-
-
 def _compute_nearby_ubs(
     catalog_df: pd.DataFrame,
     sel_row: pd.Series,
@@ -515,10 +536,16 @@ def _compute_nearby_ubs(
 ) -> tuple[pd.DataFrame, float | None, int, int]:
     """Calcula a distância Haversine (em km) até todas as outras UBS de SP e retorna as mais próximas."""
     sel_cnes = str(sel_row["codigo_cnes"]).zfill(7)
+    if pd.isna(sel_row.get("latitude")) or pd.isna(sel_row.get("longitude")):
+        return catalog_df.iloc[0:0].copy(), None, 0, 0
     lat1 = np.radians(float(sel_row["latitude"]))
     lon1 = np.radians(float(sel_row["longitude"]))
 
-    others = catalog_df[catalog_df["codigo_cnes"] != sel_cnes].copy()
+    others = catalog_df[
+        (catalog_df["codigo_cnes"] != sel_cnes)
+        & catalog_df["latitude"].notna()
+        & catalog_df["longitude"].notna()
+    ].copy()
     if others.empty:
         return others, None, 0, 0
 
@@ -530,7 +557,7 @@ def _compute_nearby_ubs(
     dist_km = 6371.0088 * 2.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
 
     others["distancia_km"] = dist_km
-    nearest_dist = float(np.min(dist_km)) if len(dist_km) > 0 else None
+    nearest_dist = float(np.nanmin(dist_km)) if len(dist_km) > 0 else None
     within_2km = int(np.sum(dist_km <= 2.0))
     within_5km = int(np.sum(dist_km <= 5.0))
     nearby = others.nsmallest(top_n, "distancia_km").reset_index(drop=True)
@@ -540,7 +567,12 @@ def _compute_nearby_ubs(
 # =============================================================================
 # PÁGINA 1: INÍCIO & METODOLOGIA (EXPLICAÇÃO VISUAL + GUIAS PARA OS MAPAS)
 # =============================================================================
-def render_home_page(municipios_df: pd.DataFrame, ubs_df: pd.DataFrame, pni_period_label: str) -> None:
+def render_home_page(
+    municipios_df: pd.DataFrame,
+    ubs_df: pd.DataFrame,
+    pni_period_label: str,
+    n_vaccines: int = 90,
+) -> None:
     st.markdown(
         """
         <div class="hero-box">
@@ -564,7 +596,12 @@ def render_home_page(municipios_df: pd.DataFrame, ubs_df: pd.DataFrame, pni_peri
     with c3:
         st.metric("UBS / Postos SUS", fmt_int(len(ubs_df)), delta=f"{fmt_int(ubs_df['atende_noite'].sum())} turno noturno/24h", delta_color="off")
     with c4:
-        st.metric(f"Doses PNI ({pni_period_label})", f"{municipios_df['doses_aplicadas_mes'].sum()/1e6:.2f} mi", delta="62 tipos de vacina", delta_color="off")
+        st.metric(
+            f"Doses PNI ({pni_period_label})",
+            f"{municipios_df['doses_aplicadas_mes'].sum()/1e6:.2f} mi",
+            delta=f"{fmt_int(n_vaccines)} tipos de vacina",
+            delta_color="off",
+        )
     with c5:
         n_crit = int((municipios_df["ipv_faixa"] == "Crítica").sum())
         st.metric("Municípios em Prioridade Crítica", fmt_int(n_crit), delta="IPV ≥ 70 / 100", delta_color="off")
@@ -917,7 +954,7 @@ def render_state_panorama_page(
             "Filtra exclusivamente beneficiários de planos **Médico-Hospitalares** (Dados Abertos ANS) para separar "
             "sobrecarga aparente em cidades ricas (alta saúde suplementar) da sobrecarga real sobre o SUS."
         )
-        pop_tot_sp = float(municipios_df["populacao_estimada_2026"].sum())
+        pop_tot_sp = max(float(municipios_df["populacao_estimada_2026"].sum()), 1.0)
         benef_tot_sp = float(municipios_df["beneficiarios_ans_med"].sum())
         sus_tot_sp = float(municipios_df["populacao_sus_dependente"].sum())
         n_over_bruto = int((municipios_df["hab_por_ubs"] > 12_000).sum())
@@ -1071,9 +1108,9 @@ def render_city_detail_page(
 
     st.title(f"🗺️ {selected_city_name} — Diagnóstico Municipal")
     st.markdown(
-        f"Código IBGE: **{codigo_ibge}** | Porte: **{city_row.get('porte_populacional', '')}** | "
-        f"Região Imediata: **{city_row.get('regiao_imediata', '')}** &nbsp;&nbsp;"
-        f"<span class='crit-badge' style='background:{faixa_color};'>IPV {city_row['ipv_score']:.1f}/100 ({faixa} • #{int(city_row['ipv_ranking_sp'])}/645)</span>",
+        f"Código IBGE: **{codigo_ibge}** | Porte: **{html.escape(str(city_row.get('porte_populacional', '')))}** | "
+        f"Região Imediata: **{html.escape(str(city_row.get('regiao_imediata', '')))}** &nbsp;&nbsp;"
+        f"<span class='crit-badge' style='background:{faixa_color};'>IPV {city_row['ipv_score']:.1f}/100 ({html.escape(faixa)} • #{int(city_row['ipv_ranking_sp'])}/645)</span>",
         unsafe_allow_html=True,
     )
 
@@ -1145,7 +1182,7 @@ def render_city_detail_page(
         with col_map:
             st.subheader("Cobertura Territorial das UBS (Voronoi & Fecho Convexo)")
             folium_map = create_city_folium_map(selected_city_name, spatial)
-            st_folium(folium_map, width=None, height=520, returned_objects=[])
+            st_folium(folium_map, width=None, height=520, returned_objects=[], key=f"city_map_{codigo_ibge}")
             st.caption(
                 "🟢 Verde: UBS com turno noturno/24h | 🔵 Azul: UBS diurna | "
                 "Clique em qualquer UBS para ver doses e principais vacinas. Polígonos vermelhos = maiores células de Voronoi (vazios assistenciais)."
@@ -1374,30 +1411,32 @@ def render_city_detail_page(
 
         st.markdown(f"#### Painel Completo: Doenças Imunopreveníveis × Doses Aplicadas no Município ({pni_period_label})")
 
-        def _sum_vacs(prefixes: tuple[str, ...]) -> int:
+        def _sum_vacs(matcher) -> int:
             if city_ubs_vac.empty:
                 return 0
-            mask = city_ubs_vac["vacina"].astype(str).str.upper().apply(
-                lambda x: any(p in x for p in prefixes)
-            )
+            raw_names = city_ubs_vac["vacina"].astype(str).str.strip()
+            mask = raw_names.apply(matcher)
             return int(city_ubs_vac.loc[mask, "doses"].sum())
 
+        def _not_dil_or_ig(u: str) -> bool:
+            return not u.startswith(("DIL", "IG"))
+
         vpd_rows = [
-            {"Doença Imunoprevenível": "Influenza (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_influenza_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "INF3 / Influenza", "Doses no mês (PNI)": _sum_vacs(("INF",))},
-            {"Doença Imunoprevenível": "COVID-19 (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_covid_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "COVID-19", "Doses no mês (PNI)": _sum_vacs(("COV",))},
-            {"Doença Imunoprevenível": "VSR (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_vsr_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "VSR", "Doses no mês (PNI)": _sum_vacs(("VSR", "RSV"))},
-            {"Doença Imunoprevenível": "Dengue", "Notificações / Incidência": f"{fmt_int(city_row.get('dengue_casos_2026', 0))} casos ({fmt_num(city_row.get('dengue_por_100k_hab', 0), 1)}/100k)", "Fonte": "SINAN 2026", "Vacina(s) PNI": "DNG (Qdenga)", "Doses no mês (PNI)": _sum_vacs(("DNG", "DENG"))},
-            {"Doença Imunoprevenível": "Febre Amarela", "Notificações / Incidência": f"{fmt_int(city_row.get('febre_amarela_humanos_24_26', 0))} hum. / {fmt_int(city_row.get('febre_amarela_epizootias_24_26', 0))} epizootias", "Fonte": "MS (2024–2026)", "Vacina(s) PNI": "VFA", "Doses no mês (PNI)": _sum_vacs(("VFA",))},
-            {"Doença Imunoprevenível": "Doença Meningocócica", "Notificações / Incidência": f"{fmt_int(city_row.get('meningococica_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.13", "Vacina(s) PNI": "MenACWY / MenC", "Doses no mês (PNI)": _sum_vacs(("MEN",))},
-            {"Doença Imunoprevenível": "Meningite não meningocócica", "Notificações / Incidência": f"{fmt_int(city_row.get('meningite_nao_meningo_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.14", "Vacina(s) PNI": "VPC20 / VPC10 / Penta (Hib)", "Doses no mês (PNI)": _sum_vacs(("VPC", "PENTA", "HIB", "PNM"))},
-            {"Doença Imunoprevenível": "Tuberculose", "Notificações / Incidência": f"{fmt_num(city_row.get('tuberculose_taxa_100k_2024', 0), 2)} / 100k hab. (2024)", "Fonte": "RIPSA MRB.2.05", "Vacina(s) PNI": "BCG", "Doses no mês (PNI)": _sum_vacs(("BCG",))},
-            {"Doença Imunoprevenível": "Hepatite B", "Notificações / Incidência": f"{fmt_num(city_row.get('hepatite_b_taxa_100k_2024', 0), 2)} / 100k hab. (2024)", "Fonte": "RIPSA MRB.2.03", "Vacina(s) PNI": "HB / Penta", "Doses no mês (PNI)": _sum_vacs(("HB", "HEPB", "PENTA"))},
-            {"Doença Imunoprevenível": "Sarampo", "Notificações / Incidência": f"{fmt_int(city_row.get('sarampo_casos_2025', 0))} casos (2024)", "Fonte": "RIPSA MRB.1.01", "Vacina(s) PNI": "SCR / Tetra Viral", "Doses no mês (PNI)": _sum_vacs(("SCR", "TETRA"))},
-            {"Doença Imunoprevenível": "Rubéola", "Notificações / Incidência": f"{fmt_int(city_row.get('rubeola_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.02", "Vacina(s) PNI": "SCR / Tetra Viral", "Doses no mês (PNI)": _sum_vacs(("SCR", "TETRA"))},
-            {"Doença Imunoprevenível": "Difteria", "Notificações / Incidência": f"{fmt_int(city_row.get('difteria_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.04", "Vacina(s) PNI": "dT / dTpa / DTP / Penta", "Doses no mês (PNI)": _sum_vacs(("DT", "PENTA"))},
-            {"Doença Imunoprevenível": "Tétano Acidental", "Notificações / Incidência": f"{fmt_int(city_row.get('tetano_acidental_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.07", "Vacina(s) PNI": "dT / dTpa / DTP / Penta", "Doses no mês (PNI)": _sum_vacs(("DT", "PENTA"))},
-            {"Doença Imunoprevenível": "Tétano Neonatal", "Notificações / Incidência": f"{fmt_int(city_row.get('tetano_neonatal_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.06", "Vacina(s) PNI": "dTpa / dT", "Doses no mês (PNI)": _sum_vacs(("DT",))},
-            {"Doença Imunoprevenível": "Raiva Humana", "Notificações / Incidência": f"{fmt_int(city_row.get('raiva_humana_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.09", "Vacina(s) PNI": "Vero / Raiva", "Doses no mês (PNI)": _sum_vacs(("RAIVA", "VERO", "ARAB"))},
+            {"Doença Imunoprevenível": "Influenza (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_influenza_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "INF3 / INF4 / Influenza", "Doses no mês (PNI)": _sum_vacs(lambda r: r.upper().startswith("INF"))},
+            {"Doença Imunoprevenível": "COVID-19 (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_covid_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "COVID-19", "Doses no mês (PNI)": _sum_vacs(lambda r: r.upper().startswith("COV"))},
+            {"Doença Imunoprevenível": "VSR (SRAG)", "Notificações / Incidência": f"{fmt_int(city_row.get('srag_vsr_2026', 0))} casos (2026)", "Fonte": "SIVEP-Gripe 2026", "Vacina(s) PNI": "VVSR-Rec / Nirsevimabe", "Doses no mês (PNI)": _sum_vacs(lambda r: any(k in r.upper() for k in ("VSR", "RSV", "NIRSEVIMABE")))},
+            {"Doença Imunoprevenível": "Dengue", "Notificações / Incidência": f"{fmt_int(city_row.get('dengue_casos_2026', 0))} casos ({fmt_num(city_row.get('dengue_por_100k_hab', 0), 1)}/100k)", "Fonte": "SINAN 2026", "Vacina(s) PNI": "DNG (Qdenga)", "Doses no mês (PNI)": _sum_vacs(lambda r: r.upper() == "DNG" or "DENG" in r.upper())},
+            {"Doença Imunoprevenível": "Febre Amarela", "Notificações / Incidência": f"{fmt_int(city_row.get('febre_amarela_humanos_24_26', 0))} hum. / {fmt_int(city_row.get('febre_amarela_epizootias_24_26', 0))} epizootias", "Fonte": "MS (2024–2026)", "Vacina(s) PNI": "VFA", "Doses no mês (PNI)": _sum_vacs(lambda r: r.upper().startswith("VFA"))},
+            {"Doença Imunoprevenível": "Doença Meningocócica", "Notificações / Incidência": f"{fmt_int(city_row.get('meningococica_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.13", "Vacina(s) PNI": "MenACWY / MenC / MenB", "Doses no mês (PNI)": _sum_vacs(lambda r: r.upper().startswith("MEN"))},
+            {"Doença Imunoprevenível": "Meningite não meningocócica", "Notificações / Incidência": f"{fmt_int(city_row.get('meningite_nao_meningo_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.14", "Vacina(s) PNI": "VPC20 / VPC10 / VPP23 / Penta / Hexa / Hib", "Doses no mês (PNI)": _sum_vacs(lambda r: _not_dil_or_ig(r.upper()) and (r.upper().startswith(("VPC", "VPP", "HIB", "PENTA", "HEXA")) or "PNM" in r.upper()))},
+            {"Doença Imunoprevenível": "Tuberculose", "Notificações / Incidência": f"{fmt_num(city_row.get('tuberculose_taxa_100k_2024', 0), 2)} / 100k hab. (2024)", "Fonte": "RIPSA MRB.2.05", "Vacina(s) PNI": "BCG", "Doses no mês (PNI)": _sum_vacs(lambda r: r.upper().startswith("BCG"))},
+            {"Doença Imunoprevenível": "Hepatite B", "Notificações / Incidência": f"{fmt_num(city_row.get('hepatite_b_taxa_100k_2024', 0), 2)} / 100k hab. (2024)", "Fonte": "RIPSA MRB.2.03", "Vacina(s) PNI": "HB / Penta / Hexa / HA-HB", "Doses no mês (PNI)": _sum_vacs(lambda r: _not_dil_or_ig(r.upper()) and (r.upper() in {"HB", "PENTA"} or r.upper().startswith("HEXA") or "HEPB" in r.upper() or "-HB" in r.upper()))},
+            {"Doença Imunoprevenível": "Sarampo", "Notificações / Incidência": f"{fmt_int(city_row.get('sarampo_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.01", "Vacina(s) PNI": "SCR / SCRV / SR / Sarampo", "Doses no mês (PNI)": _sum_vacs(lambda r: _not_dil_or_ig(r.upper()) and (r.upper() in {"SCR", "SCRV", "SCRV-2", "SR", "SARAMPO", "TETRA"} or r.upper().startswith(("SCR", "SARAMPO", "TETRA"))))},
+            {"Doença Imunoprevenível": "Rubéola", "Notificações / Incidência": f"{fmt_int(city_row.get('rubeola_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.02", "Vacina(s) PNI": "SCR / SCRV / SR / Tetra Viral", "Doses no mês (PNI)": _sum_vacs(lambda r: _not_dil_or_ig(r.upper()) and (r.upper() in {"SCR", "SCRV", "SCRV-2", "SR", "TETRA"} or r.upper().startswith(("SCR", "TETRA"))))},
+            {"Doença Imunoprevenível": "Difteria", "Notificações / Incidência": f"{fmt_int(city_row.get('difteria_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.04", "Vacina(s) PNI": "dT / dTpa / DTP / Penta / Hexa", "Doses no mês (PNI)": _sum_vacs(lambda r: _not_dil_or_ig(r.upper()) and r.upper().startswith(("DT", "PENTA", "HEXA")))},
+            {"Doença Imunoprevenível": "Tétano Acidental", "Notificações / Incidência": f"{fmt_int(city_row.get('tetano_acidental_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.07", "Vacina(s) PNI": "dT / dTpa / DTP / Penta / Hexa", "Doses no mês (PNI)": _sum_vacs(lambda r: _not_dil_or_ig(r.upper()) and r.upper().startswith(("DT", "PENTA", "HEXA")))},
+            {"Doença Imunoprevenível": "Tétano Neonatal", "Notificações / Incidência": f"{fmt_int(city_row.get('tetano_neonatal_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.06", "Vacina(s) PNI": "dTpa / dT", "Doses no mês (PNI)": _sum_vacs(lambda r: r in {"dT", "dTpa", "dTpa/VIP"})},
+            {"Doença Imunoprevenível": "Raiva Humana", "Notificações / Incidência": f"{fmt_int(city_row.get('raiva_humana_casos_2025', 0))} casos (2025)", "Fonte": "RIPSA MRB.1.09", "Vacina(s) PNI": "VR / VR-EG / Vero", "Doses no mês (PNI)": _sum_vacs(lambda r: r.upper() in {"VR", "VR-2", "VR-EG"} or "RAIVA" in r.upper() or "VERO" in r.upper())},
         ]
         st.dataframe(pd.DataFrame(vpd_rows), width="stretch", hide_index=True)
 
@@ -1672,7 +1711,11 @@ def render_city_detail_page(
                 st.markdown("#### 🏥 Evolução Histórica por Posto / UBS (2020–2026)")
                 hist_ubs_city = hist_ubs_all[hist_ubs_all["codigo_ibge_6"] == codigo_ibge_6].copy()
                 if not hist_ubs_city.empty and not city_ubs.empty:
-                    ubs_name_map = city_ubs.set_index("codigo_cnes")["nome_fantasia"].to_dict()
+                    ubs_name_map = (
+                        city_ubs.assign(_cnes=city_ubs["codigo_cnes"].astype(str).str.zfill(7))
+                        .set_index("_cnes")["nome_fantasia"]
+                        .to_dict()
+                    )
                     ubs_totals = (
                         hist_ubs_city.groupby("codigo_cnes", as_index=False)["doses_total"]
                         .sum()
@@ -1810,7 +1853,7 @@ def render_capital_districts_page(
         metric_label=cm_label,
         highlight_district=highlight_dist,
     )
-    st_folium(cap_map, width=None, height=560, returned_objects=[])
+    st_folium(cap_map, width=None, height=560, returned_objects=[], key=f"cap_dist_map_{selected_zona}_{cm_col}_{highlight_dist}")
     st.caption(
         "🟢 Verde: UBS turno noturno/24h | 🔵 Azul: UBS diurna | Vinho escuro (em Hab./UBS): distritos sem nenhuma UBS SUS. "
         "Passe o mouse sobre qualquer distrito ou clique em uma UBS para ver doses e vacinas aplicadas."
@@ -1876,6 +1919,9 @@ def render_capital_districts_page(
 
     st.divider()
     st.subheader("🔎 Raio-X por Distrito e Postos (UBS)")
+    if not dist_names_sorted:
+        st.info("Nenhum distrito encontrado para o filtro selecionado.")
+        return
     default_d = highlight_dist if highlight_dist in dist_names_sorted else (
         "Grajaú" if "Grajaú" in dist_names_sorted else dist_names_sorted[0]
     )
@@ -1984,7 +2030,7 @@ def render_capital_districts_page(
                 metric_label=vm_label,
                 highlight_district=highlight_dist,
             )
-            st_folium(vor_map, width=None, height=540, returned_objects=[])
+            st_folium(vor_map, width=None, height=540, returned_objects=[], key=f"cap_vor_map_{selected_zona}_{vm_col}_{highlight_dist}")
 
             st.markdown("#### 🏥 Top 15 Células de Voronoi com Maior População Real Residente")
             v_cols = [
@@ -2231,13 +2277,7 @@ def render_ubs_search_page(
         # Seletor da unidade dentre os resultados
         n_found = len(filtered)
         cnes_list = filtered["codigo_cnes"].tolist()
-        label_map = {
-            r["codigo_cnes"]: (
-                f"{r['nome_fantasia']} — {r['municipio']} "
-                f"(CNES {r['codigo_cnes']} • {fmt_int(r['doses_aplicadas_mes'])} doses)"
-            )
-            for _, r in filtered.iterrows()
-        }
+        label_map = dict(zip(filtered["codigo_cnes"], filtered["_select_label"]))
 
         prev_cnes = st.session_state.get("selected_ubs_cnes")
         default_idx = cnes_list.index(prev_cnes) if prev_cnes in cnes_list else 0
@@ -2277,11 +2317,14 @@ def render_ubs_search_page(
     # UBS vizinhas (Haversine em todo o estado)
     nearby_ubs, nearest_dist_km, count_2km, count_5km = _compute_nearby_ubs(catalog, sel_row, top_n=10)
 
-    # Dados territoriais Voronoi (Capital SP)
+    # Dados territoriais Voronoi (Capital SP — com fallback espacial para UBS co-localizadas)
     vor_row = None
     if is_capital and capital_voronoi_exists():
         vor_gdf = load_capital_voronoi_geo()
         vor_match = vor_gdf[vor_gdf["codigo_cnes"].astype(str).str.zfill(7) == sel_cnes]
+        if vor_match.empty and pd.notna(sel_row.get("latitude")) and pd.notna(sel_row.get("longitude")):
+            pt = Point(float(sel_row["longitude"]), float(sel_row["latitude"]))
+            vor_match = vor_gdf[vor_gdf.geometry.covers(pt)]
         if not vor_match.empty:
             vor_row = vor_match.iloc[0]
 
@@ -2300,19 +2343,20 @@ def render_ubs_search_page(
     with h_left:
         turno_color = "#059669" if is_night else "#0284C7"
         turno_badge = "Turno Noturno / 24h" if is_night else "Turno Diurno"
-        loc_bits = [f"<b>{city_name}</b>"]
+        loc_bits = [f"<b>{html.escape(city_name)}</b>"]
         if pd.notna(sel_row.get("distrito")):
-            loc_bits.append(f"Distrito: <b>{sel_row['distrito']}</b>")
+            loc_bits.append(f"Distrito: <b>{html.escape(str(sel_row['distrito']))}</b>")
         if pd.notna(sel_row.get("subprefeitura")):
-            loc_bits.append(f"Subprefeitura: <b>{sel_row['subprefeitura']}</b>")
+            loc_bits.append(f"Subprefeitura: <b>{html.escape(str(sel_row['subprefeitura']))}</b>")
         if pd.notna(sel_row.get("zona")):
-            loc_bits.append(f"<b>{sel_row['zona']}</b>")
+            loc_bits.append(f"<b>{html.escape(str(sel_row['zona']))}</b>")
         elif pd.notna(sel_row.get("regiao_imediata")):
-            loc_bits.append(f"Região: <b>{sel_row['regiao_imediata']}</b>")
+            loc_bits.append(f"Região: <b>{html.escape(str(sel_row['regiao_imediata']))}</b>")
 
+        tipo_safe = html.escape(_clean_text(sel_row.get("tipo_unidade"), "UBS"))
         st.subheader(f"🏥 {ubs_name}")
         st.markdown(
-            f"CNES: **`{sel_cnes}`** | Tipo: **{sel_row.get('tipo_unidade', 'UBS')}** | "
+            f"CNES: **`{sel_cnes}`** | Tipo: **{tipo_safe}** | "
             + " · ".join(loc_bits)
             + f" &nbsp;&nbsp;<span class='crit-badge' style='background:{turno_color};'>{turno_badge}</span>",
             unsafe_allow_html=True,
@@ -2396,15 +2440,14 @@ def render_ubs_search_page(
         with col_card:
             with st.container(border=True):
                 st.markdown("#### 📋 Dados Oficiais do Estabelecimento (CNES)")
-                logr = str(sel_row.get("logradouro") or "").strip()
-                num = str(sel_row.get("numero") or "").strip()
+                logr = _clean_text(sel_row.get("logradouro"), "")
+                num = _clean_text(sel_row.get("numero"), "")
                 endereco_full = f"{logr}, {num}".strip(", ") if (logr or num) else "Não informado"
-                bairro = str(sel_row.get("bairro") or "Não informado").strip() or "Não informado"
+                bairro = _clean_text(sel_row.get("bairro"), "Não informado")
                 cep_fmt = _format_cep(sel_row.get("cep"))
-                telefone = str(sel_row.get("telefone") or "").strip()
-                if not telefone or telefone.lower() == "nan":
-                    telefone = "Não informado"
-                turno_desc = str(sel_row.get("turno_atendimento") or "Não informado").strip()
+                telefone = _clean_text(sel_row.get("telefone"), "Não informado")
+                turno_desc = _clean_text(sel_row.get("turno_atendimento"), "Não informado")
+                tipo_unidade_txt = _clean_text(sel_row.get("tipo_unidade"), "Não informado")
                 lat_val = float(sel_row["latitude"])
                 lon_val = float(sel_row["longitude"])
 
@@ -2412,7 +2455,7 @@ def render_ubs_search_page(
                     f"""
                     - **Nome Fantasia:** {ubs_name}
                     - **Código CNES:** `{sel_cnes}`
-                    - **Tipo de Unidade:** {sel_row.get('tipo_unidade', 'Não informado')}
+                    - **Tipo de Unidade:** {tipo_unidade_txt}
                     - **Endereço:** {endereco_full}
                     - **Bairro:** {bairro}
                     - **CEP:** `{cep_fmt}`
@@ -2642,6 +2685,11 @@ def render_ubs_search_page(
                 tot_hist = int(sub_hist["doses_total"].sum())
                 avg_hist = float(sub_hist["doses_total"].mean())
                 pct_rot = float(sub_hist["doses_rotina"].sum()) / max(tot_hist, 1) * 100.0
+                pct_camp = (
+                    float(sub_hist["doses_campanha"].sum()) / max(tot_hist, 1) * 100.0
+                    if "doses_campanha" in sub_hist.columns
+                    else 0.0
+                )
                 pct_fds = float(sub_hist["doses_fim_de_semana"].sum()) / max(tot_hist, 1) * 100.0
                 gest_hist = int(sub_hist["doses_gestante_puerpera"].sum())
                 min_p = f"{int(sub_hist.iloc[0]['ano'])}/{int(sub_hist.iloc[0]['mes']):02d}"
@@ -2659,7 +2707,7 @@ def render_ubs_search_page(
                 with hm2:
                     st.metric("Média Mensal", fmt_int(avg_hist), delta=f"Pico mensal: {fmt_int(sub_hist['doses_total'].max())}", delta_color="off")
                 with hm3:
-                    st.metric("Doses de Rotina", f"{fmt_num(pct_rot, 1)}%", delta=f"Campanha: {fmt_num(100 - pct_rot, 1)}%", delta_color="off")
+                    st.metric("Doses de Rotina", f"{fmt_num(pct_rot, 1)}%", delta=f"Campanha: {fmt_num(pct_camp, 1)}%", delta_color="off")
                 hm4, hm5 = st.columns(2)
                 with hm4:
                     st.metric("Fins de Semana (Sáb/Dom)", f"{fmt_num(pct_fds, 1)}%", delta=f"{fmt_int(sub_hist['doses_fim_de_semana'].sum())} doses", delta_color="off")
@@ -2669,9 +2717,8 @@ def render_ubs_search_page(
                 st.plotly_chart(create_ubs_history_chart(sub_hist, ubs_name), width="stretch")
                 st.plotly_chart(create_ubs_age_history_chart(sub_hist, ubs_name), width="stretch")
 
-                # Evolução histórica de uma vacina específica nesta UBS
-                hist_vac_all = load_pni_hist_vacinas_ubs()
-                sub_vac_hist = hist_vac_all[hist_vac_all["codigo_cnes"] == sel_cnes].copy()
+                # Evolução histórica de uma vacina específica nesta UBS (filtro Parquet por CNES)
+                sub_vac_hist = load_pni_hist_vacinas_for_ubs(sel_cnes)
                 if not sub_vac_hist.empty:
                     st.divider()
                     vac_rank = (
@@ -2819,7 +2866,8 @@ def main() -> None:
 
     current_page = st.session_state["nav_page"]
     if current_page == "🏠 Início & Metodologia":
-        render_home_page(municipios_df, ubs_df, pni_period_label)
+        n_vacs_total = int(ubs_vaccines_df["vacina"].nunique()) if not ubs_vaccines_df.empty else 0
+        render_home_page(municipios_df, ubs_df, pni_period_label, n_vaccines=n_vacs_total)
     elif current_page == "🏛️ Panorama Estadual (SP)":
         render_state_panorama_page(municipios_df, geometries_gdf, pni_period_label)
     elif current_page == "🗺️ Análise Municipal Detalhada":

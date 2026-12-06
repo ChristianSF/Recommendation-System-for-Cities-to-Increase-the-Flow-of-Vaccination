@@ -78,14 +78,16 @@ RIPSA_RATE_SOURCES = [
 ]
 
 
-def _download_cached(url: str, filename: str) -> Path:
+def _download_cached(url: str, filename: str, force: bool = False) -> Path:
     DATA_RAW_DIR.mkdir(parents=True, exist_ok=True)
     dest = DATA_RAW_DIR / filename
-    if dest.exists() and dest.stat().st_size > 0:
+    if dest.exists() and not force and dest.stat().st_size > 0:
         return dest
+    tmp_dest = dest.with_suffix(dest.suffix + ".part")
     r = requests.get(url, timeout=180, headers={"User-Agent": "Mozilla/5.0"})
     r.raise_for_status()
-    dest.write_bytes(r.content)
+    tmp_dest.write_bytes(r.content)
+    tmp_dest.replace(dest)
     return dest
 
 
@@ -207,14 +209,23 @@ def fetch_siconfi_all(codigos_ibge: list[int], force: bool = False) -> pd.DataFr
             return cached
 
     t0 = time.time()
-    session = requests.Session()
-    adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16)
-    session.mount("https://", adapter)
+    import threading
+
+    thread_local = threading.local()
+
+    def _get_session() -> requests.Session:
+        sess = getattr(thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=4)
+            sess.mount("https://", adapter)
+            thread_local.session = sess
+        return sess
 
     rows = []
     done = 0
     with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(_fetch_siconfi_city, c, session): c for c in codigos_ibge}
+        futures = {pool.submit(lambda code: _fetch_siconfi_city(code, _get_session()), c): c for c in codigos_ibge}
         for fut in as_completed(futures):
             rows.append(fut.result())
             done += 1
@@ -455,7 +466,11 @@ def build_pni_per_ubs(pni_period: str = "out_2026") -> dict:
         for v, c in counter.most_common():
             rows.append({"codigo_ibge_6": m6, "codigo_cnes": cnes, "vacina": v, "doses": c})
 
-    df_ubs_vac = pd.DataFrame(rows).sort_values(["codigo_ibge_6", "codigo_cnes", "doses"], ascending=[True, True, False])
+    df_ubs_vac = (
+        pd.DataFrame(rows).sort_values(["codigo_ibge_6", "codigo_cnes", "doses"], ascending=[True, True, False])
+        if rows
+        else pd.DataFrame(columns=["codigo_ibge_6", "codigo_cnes", "vacina", "doses"])
+    )
     df_ubs_vac.to_csv(PNI_UBS_VACCINES_FILE, index=False, encoding="utf-8")
 
     # Enriquece sp_ubs_cnes.csv com total de doses e resumo das top vacinas daquele posto

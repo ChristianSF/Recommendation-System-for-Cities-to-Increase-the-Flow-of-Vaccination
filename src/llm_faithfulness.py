@@ -190,9 +190,9 @@ def extract_claims(text: str, campo: str) -> list[NumericClaim]:
 
         if hour:
             claim.status, claim.fonte = "ignorado", "unidade de tempo (h)"
-        elif is_plain_int and 1990 <= value <= 2035:
+        elif is_plain_int and tipo != "brl" and 1990 <= value <= 2035:
             claim.status, claim.fonte = "ignorado", "ano"
-        elif is_plain_int and value <= 10:
+        elif is_plain_int and tipo != "brl" and value <= 10:
             claim.status, claim.fonte = "ignorado", "enumeração/contagem pequena"
         elif not pct and UNIT_PREFIX_RE.search(prefix) and value * scale in {100.0, 1000.0, 100000.0}:
             claim.status, claim.fonte = "ignorado", "unidade (por 1.000 / 100 mil hab.)"
