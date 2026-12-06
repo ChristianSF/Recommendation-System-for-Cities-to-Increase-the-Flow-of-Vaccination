@@ -1059,13 +1059,13 @@ def create_ubs_history_chart(hist_ubs_df: pd.DataFrame, ubs_name: str) -> go.Fig
         )
     )
     fig.update_layout(
-        title=f"Histórico de Vacinação do Posto — {ubs_name}",
+        title=f"Histórico de Vacinação do Posto — {ubs_name[:42]}",
         xaxis_title="Competência (Ano-Mês)",
         yaxis_title="Doses aplicadas",
         template="plotly_white",
-        height=360,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        margin=dict(t=60, b=40, l=40, r=20),
+        height=390,
+        legend=dict(orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5),
+        margin=dict(t=55, b=85, l=45, r=20),
     )
     return fig
 
@@ -1530,3 +1530,253 @@ def create_mclp_curve_chart(curva: pd.DataFrame, coberta_antes: float, demanda_t
         separators=",.",
     )
     return fig
+
+
+def create_ubs_detail_folium_map(
+    ubs_row: pd.Series,
+    nearby_ubs_df: pd.DataFrame,
+    voronoi_row: pd.Series | None = None,
+) -> folium.Map:
+    """Mapa Folium focado em uma UBS específica, com raios de 1 km/2 km, Voronoi (se disponível) e vizinhas."""
+    lat = float(ubs_row["latitude"])
+    lon = float(ubs_row["longitude"])
+
+    m = folium.Map(
+        location=[lat, lon],
+        zoom_start=14,
+        tiles="OpenStreetMap",
+        control_scale=True,
+        scrollWheelZoom=False,
+    )
+
+    # 1. Célula de Voronoi (quando disponível, ex.: Capital SP ponderada por setores IBGE 2022)
+    if voronoi_row is not None and voronoi_row.get("geometry") is not None:
+        vor_geom = voronoi_row["geometry"]
+        vor_group = folium.FeatureGroup(name="Área de Influência (Voronoi IBGE 2022)", show=True)
+        vor_tooltip = (
+            f"<b>Célula Voronoi — {ubs_row['nome_fantasia']}</b><br>"
+            f"População 2026: <b>{int(voronoi_row.get('populacao_voronoi_2026', 0)):,}</b> "
+            f"(SUS-dep.: {int(voronoi_row.get('populacao_sus_voronoi', 0)):,})<br>"
+            f"Área: {float(voronoi_row.get('area_voronoi_km2', 0)):.2f} km² | "
+            f"Setores IBGE: {int(voronoi_row.get('setores_censitarios', 0))}<br>"
+            f"Dist. média morador → UBS: {float(voronoi_row.get('dist_media_morador_km', 0)):.2f} km"
+        )
+        folium.GeoJson(
+            data=vor_geom.__geo_interface__,
+            style_function=lambda _: {
+                "fillColor": "#0F766E",
+                "color": "#0F766E",
+                "weight": 2.4,
+                "fillOpacity": 0.16,
+            },
+            tooltip=vor_tooltip,
+        ).add_to(vor_group)
+        vor_group.add_to(m)
+
+    # 2. Raios de referência (1 km e 2 km)
+    radii_group = folium.FeatureGroup(name="Raios de referência (1 km e 2 km)", show=True)
+    folium.Circle(
+        location=[lat, lon],
+        radius=1000,
+        color="#0F766E",
+        weight=1.4,
+        dash_array="5 5",
+        fill=False,
+        tooltip="Raio de 1 km da UBS",
+    ).add_to(radii_group)
+    folium.Circle(
+        location=[lat, lon],
+        radius=2000,
+        color="#64748B",
+        weight=1.2,
+        dash_array="6 6",
+        fill=False,
+        tooltip="Raio de 2 km da UBS",
+    ).add_to(radii_group)
+    radii_group.add_to(m)
+
+    # 3. UBS vizinhas mais próximas
+    if nearby_ubs_df is not None and not nearby_ubs_df.empty:
+        near_group = folium.FeatureGroup(name="UBS vizinhas mais próximas", show=True)
+        for _, nb in nearby_ubs_df.iterrows():
+            is_night = bool(nb.get("atende_noite", False))
+            color = "#059669" if is_night else "#0284C7"
+            badge = "Turno Noturno/24h" if is_night else "Turno Diurno"
+            doses_nb = int(nb.get("doses_aplicadas_mes", 0) or 0)
+            dist_km = float(nb.get("distancia_km", 0.0) or 0.0)
+            end_nb = f"{nb.get('logradouro', '')}, {nb.get('numero', '')}".strip(", ")
+            nb_popup = f"""
+            <div style="font-family: sans-serif; min-width: 220px; font-size: 12px;">
+                <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">{nb['nome_fantasia']}</div>
+                <span style="background: {color}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 10.5px;">{badge}</span>
+                <span style="background: #334155; color: white; padding: 2px 6px; border-radius: 4px; font-size: 10.5px; margin-left: 4px;">{dist_km:.2f} km</span>
+                <hr style="margin: 5px 0; border: none; border-top: 1px solid #E2E8F0;">
+                <b>CNES:</b> {nb.get('codigo_cnes', '')}<br>
+                <b>Endereço:</b> {end_nb}<br>
+                <b>Bairro:</b> {nb.get('bairro', '—')}<br>
+                <b>Doses/mês:</b> {doses_nb:,}
+            </div>
+            """
+            folium.CircleMarker(
+                location=[float(nb["latitude"]), float(nb["longitude"])],
+                radius=6,
+                color="#FFFFFF",
+                weight=1.5,
+                fill=True,
+                fill_color=color,
+                fill_opacity=0.9,
+                tooltip=f"{nb['nome_fantasia']} ({dist_km:.2f} km • {doses_nb:,} doses/mês)",
+                popup=folium.Popup(nb_popup, max_width=290),
+            ).add_to(near_group)
+        near_group.add_to(m)
+
+    # 4. Marcador destacado da UBS selecionada
+    is_sel_night = bool(ubs_row.get("atende_noite", False))
+    sel_badge = "Turno Noturno / 24h" if is_sel_night else "Turno Diurno"
+    sel_color = "#059669" if is_sel_night else "#0284C7"
+    sel_end = f"{ubs_row.get('logradouro', '')}, {ubs_row.get('numero', '')}".strip(", ")
+    sel_doses = int(ubs_row.get("doses_aplicadas_mes", 0) or 0)
+    sel_popup = f"""
+    <div style="font-family: sans-serif; min-width: 245px; font-size: 12.5px;">
+        <div style="font-weight: 700; color: #0F172A; margin-bottom: 4px;">⭐ {ubs_row['nome_fantasia']}</div>
+        <span style="background: {sel_color}; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px;">{sel_badge}</span>
+        <span style="background: #0F172A; color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin-left: 4px;">{sel_doses:,} doses/mês</span>
+        <hr style="margin: 6px 0; border: none; border-top: 1px solid #E2E8F0;">
+        <b>CNES:</b> {ubs_row.get('codigo_cnes', '')}<br>
+        <b>Endereço:</b> {sel_end}<br>
+        <b>Bairro:</b> {ubs_row.get('bairro', '—')}<br>
+        <b>Telefone:</b> {ubs_row.get('telefone', 'Não informado') or 'Não informado'}<br>
+        <b>Turno:</b> {ubs_row.get('turno_atendimento', 'Não informado')}
+    </div>
+    """
+    folium.Marker(
+        location=[lat, lon],
+        tooltip=f"UBS Selecionada: {ubs_row['nome_fantasia']}",
+        popup=folium.Popup(sel_popup, max_width=320),
+        icon=folium.Icon(color="red", icon="plus-sign", prefix="glyphicon"),
+    ).add_to(m)
+
+    folium.LayerControl(collapsed=True).add_to(m)
+    return m
+
+
+def create_ubs_age_history_chart(hist_ubs_df: pd.DataFrame, ubs_name: str) -> go.Figure:
+    """Evolução histórica 2020–2026 da vacinação por faixa etária em uma UBS específica."""
+    if hist_ubs_df.empty:
+        return go.Figure()
+    df = hist_ubs_df.sort_values(["ano", "mes"]).copy()
+    df["periodo"] = df["ano"].astype(str) + "-" + df["mes"].astype(int).astype(str).str.zfill(2)
+
+    age_series = [
+        ("doses_0_4", "0–4 anos (Infantil)", "#0284C7"),
+        ("doses_5_11", "5–11 anos (Crianças)", "#10B981"),
+        ("doses_12_17", "12–17 anos (Adolescentes)", "#F59E0B"),
+        ("doses_18_59", "18–59 anos (Adultos)", "#6366F1"),
+        ("doses_60_mais", "60+ anos (Idosos)", "#DC2626"),
+    ]
+    fig = go.Figure()
+    for col, label, color in age_series:
+        if col in df.columns:
+            fig.add_trace(go.Bar(x=df["periodo"], y=df[col], name=label, marker_color=color))
+
+    fig.update_layout(
+        title=f"Perfil Etário Histórico — {ubs_name[:42]}",
+        barmode="stack",
+        xaxis_title="Competência (Ano-Mês)",
+        yaxis_title="Doses aplicadas",
+        template="plotly_white",
+        height=390,
+        legend=dict(orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5),
+        margin=dict(t=55, b=85, l=45, r=20),
+    )
+    return fig
+
+
+def create_ubs_city_benchmark_chart(
+    city_ubs_df: pd.DataFrame,
+    selected_cnes: str,
+    city_name: str,
+) -> go.Figure:
+    """Mostra onde a UBS selecionada se posiciona frente às demais UBS do mesmo município."""
+    if city_ubs_df.empty or "doses_aplicadas_mes" not in city_ubs_df.columns:
+        return go.Figure()
+
+    df = city_ubs_df.copy()
+    df["_cnes"] = df["codigo_cnes"].astype(str).str.zfill(7)
+    sel_cnes = str(selected_cnes).zfill(7)
+    sel_rows = df[df["_cnes"] == sel_cnes]
+    if sel_rows.empty:
+        return go.Figure()
+
+    sel_doses = float(sel_rows["doses_aplicadas_mes"].iloc[0] or 0)
+    sel_name = str(sel_rows["nome_fantasia"].iloc[0])
+
+    # Para municípios menores (<= 15 UBS), compara todas em barras horizontais destacando a selecionada
+    if len(df) <= 15:
+        df = df.sort_values("doses_aplicadas_mes", ascending=True)
+        colors = ["#0F766E" if c == sel_cnes else "#CBD5E1" for c in df["_cnes"]]
+        labels = [
+            f"{str(n)[:32]}..." if len(str(n)) > 34 else str(n) for n in df["nome_fantasia"]
+        ]
+        fig = go.Figure(
+            data=[
+                go.Bar(
+                    x=df["doses_aplicadas_mes"],
+                    y=labels,
+                    orientation="h",
+                    marker_color=colors,
+                    text=[f"{int(v):,}" for v in df["doses_aplicadas_mes"]],
+                    textposition="outside",
+                )
+            ]
+        )
+        fig.update_layout(
+            title=f"Carga Mensal vs. Demais UBS de {city_name}",
+            xaxis_title="Doses aplicadas no período",
+            yaxis_title="",
+            template="plotly_white",
+            height=max(320, 26 * len(df) + 90),
+            margin=dict(t=50, b=35, l=10, r=60),
+        )
+        return fig
+
+    # Para municípios maiores, mostra histograma da distribuição de carga com a UBS selecionada e mediana destacadas
+    med_val = float(df["doses_aplicadas_mes"].median())
+    mean_val = float(df["doses_aplicadas_mes"].mean())
+    fig = go.Figure()
+    fig.add_trace(
+        go.Histogram(
+            x=df["doses_aplicadas_mes"],
+            nbinsx=30,
+            marker_color="#94A3B8",
+            opacity=0.72,
+            name=f"Demais UBS de {city_name} ({len(df)})",
+            hovertemplate="Faixa: %{x} doses/mês<br>Unidades: %{y}<extra></extra>",
+        )
+    )
+    fig.add_vline(
+        x=med_val,
+        line_dash="dash",
+        line_color="#475569",
+        annotation_text=f"Mediana ({int(round(med_val)):,})",
+        annotation_position="top left",
+    )
+    fig.add_vline(
+        x=sel_doses,
+        line_width=3,
+        line_color="#0F766E",
+        annotation_text=f"Selecionada ({int(round(sel_doses)):,})",
+        annotation_position="top right",
+        annotation_font_color="#0F766E",
+    )
+    fig.update_layout(
+        title=f"Posicionamento da UBS na Rede de {city_name} (Média: {int(round(mean_val)):,} doses/mês)",
+        xaxis_title="Doses aplicadas no mês por UBS",
+        yaxis_title="Quantidade de UBS",
+        template="plotly_white",
+        height=390,
+        showlegend=False,
+        margin=dict(t=55, b=40, l=45, r=25),
+    )
+    return fig
+
