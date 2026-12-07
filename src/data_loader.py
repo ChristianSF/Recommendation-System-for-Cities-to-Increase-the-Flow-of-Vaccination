@@ -17,6 +17,7 @@ from src.config import (
     CAPITAL_UBS_FILE,
     CAPITAL_VORONOI_GEOJSON,
     GEOJSON_FILE,
+    IBGE_PYRAMID_FILE,
     LEGACY_SHAPEFILE,
     METADATA_FILE,
     MUNICIPIOS_FILE,
@@ -67,6 +68,19 @@ def load_mclp_extended_hours_priority() -> pd.DataFrame:
 def capital_voronoi_exists() -> bool:
     """Verifica se o Voronoi ponderado por setores censitários da Capital já foi gerado."""
     return CAPITAL_VORONOI_GEOJSON.exists()
+
+
+def ibge_pyramid_exists() -> bool:
+    """Verifica se a tabela de pirâmide etária (IBGE Censo 2022 — Tabela 9514) já foi gerada."""
+    return IBGE_PYRAMID_FILE.exists()
+
+
+@st.cache_data(show_spinner=False)
+def load_ibge_age_pyramid() -> pd.DataFrame:
+    """Carrega a pirâmide etária quinquenal (Homens/Mulheres) dos 645 municípios de SP (IBGE 2022)."""
+    if not IBGE_PYRAMID_FILE.exists():
+        return pd.DataFrame(columns=["codigo_ibge", "ordem_faixa", "faixa_etaria", "homens", "mulheres", "total"])
+    return pd.read_parquet(IBGE_PYRAMID_FILE)
 
 
 @st.cache_data(show_spinner=False)

@@ -519,10 +519,10 @@ def build_unified_dataset(
     merged["ranking_sp_fluxo"] = merged["doses_por_1000_hab"].rank(ascending=False, method="min").astype(int)
 
     DATA_PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-    # Preserva colunas ANS já enriquecidas para evitar perda ao reexecutar apenas o ETL base
+    # Preserva colunas ANS e IBGE Pirâmide Etária já enriquecidas ao reexecutar apenas o ETL base
     if MUNICIPIOS_FILE.exists():
         prev_mun = pd.read_csv(MUNICIPIOS_FILE, encoding="utf-8")
-        ans_cols = [
+        preserved_cols = [
             c
             for c in (
                 "beneficiarios_ans_med",
@@ -531,11 +531,31 @@ def build_unified_dataset(
                 "cobertura_privada_ans_pct",
                 "populacao_sus_dependente",
                 "hab_sus_por_ubs",
+                "pop_0_4_2022",
+                "pop_5_11_2022",
+                "pop_12_17_2022",
+                "pop_18_59_2022",
+                "pop_60_mais_2022",
+                "pop_0_14_2022",
+                "pop_0_4_2026",
+                "pop_5_11_2026",
+                "pop_12_17_2026",
+                "pop_18_59_2026",
+                "pop_60_mais_2026",
+                "pct_pop_0_4",
+                "pct_pop_0_14",
+                "pct_pop_60_mais",
+                "indice_envelhecimento",
+                "doses_0_4_por_1000_criancas",
+                "doses_5_11_por_1000",
+                "doses_12_17_por_1000",
+                "doses_18_59_por_1000",
+                "doses_60_mais_por_1000_idosos",
             )
             if c in prev_mun.columns and c not in merged.columns
         ]
-        if ans_cols and "codigo_ibge" in prev_mun.columns:
-            merged = merged.merge(prev_mun[["codigo_ibge"] + ans_cols], on="codigo_ibge", how="left")
+        if preserved_cols and "codigo_ibge" in prev_mun.columns:
+            merged = merged.merge(prev_mun[["codigo_ibge"] + preserved_cols], on="codigo_ibge", how="left")
     merged.to_csv(MUNICIPIOS_FILE, index=False, encoding="utf-8")
 
     prev_meta = json.loads(METADATA_FILE.read_text(encoding="utf-8")) if METADATA_FILE.exists() else {}

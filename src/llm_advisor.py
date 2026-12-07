@@ -87,6 +87,14 @@ def compute_state_medians(municipios_df: pd.DataFrame) -> dict[str, float | None
         "idhm_2010": med("idhm_2010", 3),
         "srag_por_100k_hab": med("srag_por_100k_hab", 1, 0.0),
         "dengue_por_100k_hab": med("dengue_por_100k_hab", 1, 0.0),
+        "pct_pop_0_4": med("pct_pop_0_4", 2),
+        "pct_pop_60_mais": med("pct_pop_60_mais", 2),
+        "indice_envelhecimento": med("indice_envelhecimento", 1),
+        "doses_0_4_por_1000_criancas": med("doses_0_4_por_1000_criancas", 1),
+        "doses_5_11_por_1000": med("doses_5_11_por_1000", 1),
+        "doses_12_17_por_1000": med("doses_12_17_por_1000", 1),
+        "doses_18_59_por_1000": med("doses_18_59_por_1000", 1),
+        "doses_60_mais_por_1000_idosos": med("doses_60_mais_por_1000_idosos", 1),
     }
 
 
@@ -147,6 +155,21 @@ def build_city_context_payload(
             "pib_per_capita_2023_brl": _safe_float(city_row.get("pib_per_capita_2023"), 2),
             "idhm_censo_2010": _safe_float(city_row.get("idhm_2010"), 3),
             "taxa_alfabetizacao_censo_2022_pct": _safe_float(city_row.get("taxa_alfabetizacao_2022"), 2),
+        },
+        "piramide_etaria_ibge_2022_e_ritmo_alvo": {
+            "pop_0_4_anos_2026": _safe_int(city_row.get("pop_0_4_2026")),
+            "pop_5_11_anos_2026": _safe_int(city_row.get("pop_5_11_2026")),
+            "pop_12_17_anos_2026": _safe_int(city_row.get("pop_12_17_2026")),
+            "pop_18_59_anos_2026": _safe_int(city_row.get("pop_18_59_2026")),
+            "pop_60_mais_anos_2026": _safe_int(city_row.get("pop_60_mais_2026")),
+            "pct_pop_0_4": _safe_float(city_row.get("pct_pop_0_4"), 2),
+            "pct_pop_60_mais": _safe_float(city_row.get("pct_pop_60_mais"), 2),
+            "indice_envelhecimento_idosos_por_100_jovens": _safe_float(city_row.get("indice_envelhecimento"), 1),
+            "doses_0_4_por_1000_criancas": _safe_float(city_row.get("doses_0_4_por_1000_criancas"), 1),
+            "doses_5_11_por_1000": _safe_float(city_row.get("doses_5_11_por_1000"), 1),
+            "doses_12_17_por_1000": _safe_float(city_row.get("doses_12_17_por_1000"), 1),
+            "doses_18_59_por_1000": _safe_float(city_row.get("doses_18_59_por_1000"), 1),
+            "doses_60_mais_por_1000_idosos": _safe_float(city_row.get("doses_60_mais_por_1000_idosos"), 1),
         },
         "financas_publicas_siconfi": {
             "ano_referencia": _safe_int(city_row.get("ano_siconfi")) or None,
@@ -438,6 +461,29 @@ def build_deterministic_alerts(
             (
                 "warning",
                 f"Incidência elevada de **SRAG 2026** (**{srag_rate:.1f}/100 mil hab.** vs. mediana SP de {med_srag:.1f}) — priorizar vacinação contra Influenza, COVID-19 e VSR.",
+            )
+        )
+
+    # Alertas por faixa etária (PNI × Pirâmide Etária IBGE Censo 2022)
+    r_0_4 = city_row.get("doses_0_4_por_1000_criancas")
+    med_0_4 = state_medians.get("doses_0_4_por_1000_criancas")
+    if pd.notna(r_0_4) and med_0_4 and float(r_0_4) < float(med_0_4) * 0.70:
+        alerts.append(
+            (
+                "warning",
+                f"Defasagem na **vacinação infantil (0–4 anos)**: **{float(r_0_4):.1f} doses/1.000 crianças** "
+                f"(mais de 30% abaixo da mediana SP de {float(med_0_4):.1f}) — reforçar busca ativa de caderneta infantil e creches.",
+            )
+        )
+
+    r_60 = city_row.get("doses_60_mais_por_1000_idosos")
+    med_60 = state_medians.get("doses_60_mais_por_1000_idosos")
+    if pd.notna(r_60) and med_60 and float(r_60) < float(med_60) * 0.65:
+        alerts.append(
+            (
+                "warning",
+                f"Baixo ritmo vacinal em **idosos (60+ anos)**: **{float(r_60):.1f} doses/1.000 idosos** "
+                f"(vs. mediana SP de {float(med_60):.1f}) — avaliar vacinação domiciliar e integração com grupos de hiperdia/ESF.",
             )
         )
 
