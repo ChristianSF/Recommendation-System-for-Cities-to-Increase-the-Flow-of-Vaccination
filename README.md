@@ -64,11 +64,12 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 
 ```text
 .
-├── app.py                        # Interface Streamlit guiada em 3 páginas (Início, Panorama SP e Análise Municipal)
+├── app.py                        # Ponto de entrada Streamlit: configuração, barra lateral e roteamento das 5 páginas
 ├── scripts/
 │   ├── update_data.py               # ETL principal: IBGE + Malha GeoJSON + CNES + PNI (streaming)
 │   ├── enrich_data.py               # Enriquecimento: IDHM + Alfabetização + SICONFI + 15 Doenças + Vacinas por UBS
 │   ├── enrich_ans.py                # Saúde Suplementar (ANS) e População Exclusivamente SUS-Dependente
+│   ├── enrich_ibge_age.py           # Pirâmide Etária IBGE Censo 2022 (Tabela 9514) e ritmo vacinal por faixa etária
 │   ├── build_pni_history.py         # ETL histórico particionado do PNI (2020–2026, 28 trimestres em Parquet)
 │   ├── build_capital_districts.py   # 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
 │   ├── build_capital_census_e2sfca.py # Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (Luo & Qi 2009)
@@ -86,7 +87,18 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 │   ├── llm_advisor.py               # Integração Google Gemini API (structured output Pydantic)
 │   ├── llm_faithfulness.py          # Auditoria de fidelidade numérica dos planos gerados pelo Gemini
 │   ├── location_allocation.py       # Otimização de localização de salas de vacina (MCLP exato + guloso)
-│   └── visualizations.py            # Mapas Folium, Coroplético SP, LISA, Moran Scatter, ANS e Voronoi Populacional
+│   ├── ui/                          # Páginas da interface Streamlit (uma por módulo)
+│   │   ├── common.py                # Formatação (fmt_*), lista de páginas e navegação
+│   │   ├── home.py                  # Início & Metodologia
+│   │   ├── state_panorama.py        # Panorama Estadual + sensibilidade dos pesos do IPV
+│   │   ├── city_detail.py           # Análise Municipal Detalhada + auditoria do plano Gemini
+│   │   ├── ubs_search.py            # Consulta de UBS (catálogo de busca, entorno, histórico)
+│   │   └── capital_districts.py     # Capital SP (96 distritos) + otimização MCLP
+│   └── visualizations/              # Mapas Folium e gráficos Plotly, por tema
+│       ├── state.py                 # Coroplético SP, LISA, Moran, correlações, ANS, incerteza do IPV
+│       ├── city.py                  # Mapa municipal (Voronoi/Hull), pares, eficiência, histórico, pirâmide etária
+│       ├── ubs.py                   # Carga, vacinas, histórico, entorno e benchmark por UBS
+│       └── capital.py               # Distritos, Voronoi populacional e MCLP da Capital
 ├── notebooks/
 │   └── VacinaSP_AI_visualizacao.ipynb # Visualização completa das análises (pronto para o Colab)
 ├── docs/

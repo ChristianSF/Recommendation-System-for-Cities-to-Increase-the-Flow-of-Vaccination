@@ -31,6 +31,8 @@ LOG_FEATURES = [
 LINEAR_FEATURES = [
     "idhm_2010",
     "taxa_alfabetizacao_2022",
+    "pct_pop_0_4",
+    "pct_pop_60_mais",
 ]
 
 
