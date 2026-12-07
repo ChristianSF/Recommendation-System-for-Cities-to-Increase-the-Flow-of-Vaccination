@@ -40,12 +40,14 @@ from src.data_loader import (
     capital_data_exists,
     capital_demand_exists,
     capital_voronoi_exists,
+    ibge_pyramid_exists,
     load_capital_districts,
     load_capital_demand,
     load_capital_districts_geo,
     load_capital_moran_lisa,
     load_capital_ubs,
     load_capital_voronoi_geo,
+    load_ibge_age_pyramid,
     load_mclp_extended_hours_priority,
     load_metadata,
     load_municipios,
@@ -75,6 +77,8 @@ from src.location_allocation import attach_district, plan_extended_hours, plan_n
 from src.priority_index import BASE_WEIGHTS, POP_TIER_ORDER, ipv_weight_sensitivity
 from src.similarity import find_similar_cities
 from src.visualizations import (
+    create_age_pyramid_chart,
+    create_age_vaccination_rate_chart,
     create_ans_sus_comparison_chart,
     create_capital_districts_folium_map,
     create_capital_overload_scatter,
@@ -773,9 +777,13 @@ def render_state_panorama_page(
         metric_options = {
             "🎯 Índice de Prioridade Vacinal (IPV 0–100)": ("ipv_score", "IPV (0–100)", "YlOrRd", False),
             "💉 Ritmo Vacinal (Doses / 1.000 hab.)": ("doses_por_1000_hab", "Doses / 1.000 hab.", "YlGnBu", False),
+            "👶 Ritmo Infantil 0–4 anos (Doses / 1.000 crianças)": ("doses_0_4_por_1000_criancas", "Doses 0–4a / 1k crianças", "YlGnBu", False),
+            "👴 Ritmo Idosos 60+ anos (Doses / 1.000 idosos)": ("doses_60_mais_por_1000_idosos", "Doses 60+ / 1k idosos", "YlGnBu", False),
             "🏥 Pressão por Posto — Bruta (Habitantes / UBS)": ("hab_por_ubs", "Habitantes / UBS", "OrRd", False),
             "🛡️ Pressão Real SUS — Hab. SUS-dep. / UBS (ANS)": ("hab_sus_por_ubs", "Hab. SUS-dep. / UBS (ANS)", "OrRd", False),
             "🏦 Cobertura de Planos Privados — ANS (%)": ("cobertura_privada_ans_pct", "Cobertura Privada ANS (%)", "PuBu", False),
+            "👥 % População Idosa 60+ (IBGE Censo 2022)": ("pct_pop_60_mais", "% Pop. 60+ anos", "Purples", False),
+            "⏳ Índice de Envelhecimento (IBGE Censo 2022)": ("indice_envelhecimento", "Idosos / 100 jovens 0–14", "RdPu", False),
             "💰 Investimento em Saúde per capita (R$)": ("investimento_saude_per_capita", "Saúde / hab. (R$)", "Viridis", False),
             "📚 Investimento em Educação per capita (R$)": ("investimento_educacao_per_capita", "Educação / hab. (R$)", "Blues", False),
             "🦠 Incidência SRAG 2026 (/ 100k hab.)": ("srag_por_100k_hab", "SRAG / 100k hab.", "Reds", False),
@@ -1163,9 +1171,10 @@ def render_city_detail_page(
 
     st.write("")
 
-    tab_geo, tab_hist, tab_fiscal, tab_epi, tab_bench, tab_ai = st.tabs(
+    tab_geo, tab_pyr, tab_hist, tab_fiscal, tab_epi, tab_bench, tab_ai = st.tabs(
         [
             "🗺️ Mapa, Voronoi & Postos (UBS)",
+            "👥 Pirâmide Etária (IBGE)",
             "📈 Histórico (2020–2026)",
             "💰 Investimento & Socioeconômico",
             "🦠 Vigilância (15 Doenças)",
@@ -1770,6 +1779,106 @@ def render_city_detail_page(
                         margin=dict(t=50, b=35, l=40, r=20),
                     )
                     st.plotly_chart(fig_vh, width="stretch")
+
+    # -------------------------------------------------------------------------
+    # TAB PIRÂMIDE ETÁRIA (IBGE CENSO 2022 — TABELA 9514) & TAXAS POR PÚBLICO-ALVO
+    # -------------------------------------------------------------------------
+    with tab_pyr:
+        st.subheader(f"👥 Pirâmide Etária (IBGE Censo 2022) & Ritmo por Público-Alvo — {selected_city_name}")
+        if not ibge_pyramid_exists() or "pop_0_4_2026" not in municipios_df.columns:
+            st.info(
+                "Os dados de pirâmide etária (IBGE Tabela 9514) ainda não foram gerados. "
+                "Execute `python scripts/enrich_ibge_age.py`."
+            )
+        else:
+            st.caption(
+                "Cruza a estrutura etária oficial do **Censo Demográfico IBGE 2022 (Tabela 9514)** "
+                "— com recorte exato nas 5 faixas do PNI (0–4, 5–11, 12–17, 18–59 e 60+ anos, escaladas para 2026) — "
+                "com as doses aplicadas por faixa etária no PNI para medir o ritmo vacinal sobre o **público-alvo real**."
+            )
+
+            p1, p2, p3, p4, p5 = st.columns(5)
+            with p1:
+                st.metric(
+                    "Crianças 0–4 anos (2026)",
+                    fmt_int(city_row.get("pop_0_4_2026")),
+                    delta=f"{fmt_num(city_row.get('pct_pop_0_4'), 2)}% da pop. (SP: {fmt_num(state_medians.get('pct_pop_0_4'), 2)}%)",
+                    delta_color="off",
+                )
+            with p2:
+                st.metric(
+                    "Idosos 60+ anos (2026)",
+                    fmt_int(city_row.get("pop_60_mais_2026")),
+                    delta=f"{fmt_num(city_row.get('pct_pop_60_mais'), 1)}% da pop. (SP: {fmt_num(state_medians.get('pct_pop_60_mais'), 1)}%)",
+                    delta_color="off",
+                )
+            with p3:
+                st.metric(
+                    "Índice de Envelhecimento",
+                    f"{fmt_num(city_row.get('indice_envelhecimento'), 1)}",
+                    delta=f"Idosos / 100 jovens 0–14 (SP: {fmt_num(state_medians.get('indice_envelhecimento'), 1)})",
+                    delta_color="off",
+                )
+            with p4:
+                r04 = city_row.get("doses_0_4_por_1000_criancas")
+                m04 = state_medians.get("doses_0_4_por_1000_criancas")
+                d04 = f"{float(r04) - float(m04):+.1f} vs. mediana SP" if pd.notna(r04) and m04 is not None else None
+                st.metric(
+                    "Ritmo Infantil (0–4 anos)",
+                    f"{fmt_num(r04, 1)} / 1k",
+                    delta=d04,
+                )
+            with p5:
+                r60 = city_row.get("doses_60_mais_por_1000_idosos")
+                m60 = state_medians.get("doses_60_mais_por_1000_idosos")
+                d60 = f"{float(r60) - float(m60):+.1f} vs. mediana SP" if pd.notna(r60) and m60 is not None else None
+                st.metric(
+                    "Ritmo Idosos (60+ anos)",
+                    f"{fmt_num(r60, 1)} / 1k",
+                    delta=d60,
+                )
+
+            pyr_all = load_ibge_age_pyramid()
+            city_pyr = pyr_all[pyr_all["codigo_ibge"] == codigo_ibge].sort_values("ordem_faixa").copy()
+
+            pc1, pc2 = st.columns([1.15, 1.0], gap="large")
+            with pc1:
+                st.plotly_chart(
+                    create_age_pyramid_chart(city_pyr, selected_city_name, state_pyr_df=pyr_all),
+                    width="stretch",
+                )
+            with pc2:
+                st.plotly_chart(
+                    create_age_vaccination_rate_chart(city_row, state_medians, selected_city_name),
+                    width="stretch",
+                )
+                st.caption(
+                    "A linha pontilhada na pirâmide representa o perfil etário médio do Estado de São Paulo. "
+                    "À direita, o ritmo mensal (doses / 1.000 habitantes da própria faixa etária) corrige a distorção "
+                    "demográfica entre cidades mais jovens e mais envelhecidas."
+                )
+
+            with st.expander(f"📋 Tabela completa da Pirâmide Etária de {selected_city_name} (21 faixas — IBGE Censo 2022)"):
+                if not city_pyr.empty:
+                    tot_c = max(int(city_pyr["total"].sum()), 1)
+                    tbl_pyr = city_pyr[["faixa_etaria", "homens", "mulheres", "total"]].copy()
+                    tbl_pyr["pct_total"] = (tbl_pyr["total"] / tot_c * 100.0).round(2)
+                    tbl_pyr = tbl_pyr.rename(
+                        columns={
+                            "faixa_etaria": "Faixa Etária",
+                            "homens": "Homens",
+                            "mulheres": "Mulheres",
+                            "total": "Total (Censo 2022)",
+                            "pct_total": "% da População",
+                        }
+                    )
+                    st.dataframe(tbl_pyr, width="stretch", hide_index=True)
+                    st.download_button(
+                        label="📥 Baixar pirâmide etária (.csv)",
+                        data=tbl_pyr.to_csv(index=False).encode("utf-8-sig"),
+                        file_name=f"piramide_etaria_{codigo_ibge}.csv",
+                        mime="text/csv",
+                    )
 
 
 # =============================================================================

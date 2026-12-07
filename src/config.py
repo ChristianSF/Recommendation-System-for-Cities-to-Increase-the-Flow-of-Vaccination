@@ -18,6 +18,7 @@ MUNICIPIOS_FILE = DATA_PROCESSED_DIR / "sp_municipios_indicadores.csv"
 UBS_FILE = DATA_PROCESSED_DIR / "sp_ubs_cnes.csv"
 PNI_VACCINES_FILE = DATA_PROCESSED_DIR / "sp_pni_vacinas.csv"
 PNI_UBS_VACCINES_FILE = DATA_PROCESSED_DIR / "sp_pni_ubs_vacinas.csv"
+IBGE_PYRAMID_FILE = DATA_PROCESSED_DIR / "sp_ibge_piramide_etaria.parquet"
 GEOJSON_FILE = DATA_PROCESSED_DIR / "sp_municipios.geojson"
 METADATA_FILE = DATA_PROCESSED_DIR / "metadata.json"
 

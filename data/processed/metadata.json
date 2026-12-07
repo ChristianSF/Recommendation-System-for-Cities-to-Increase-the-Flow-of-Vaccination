@@ -28,7 +28,8 @@
     "febre_amarela": "https://s3.sa-east-1.amazonaws.com/ckan.saude.gov.br/Febre+Amarela/fa_casoshumanos_1994-2026.csv",
     "ripsa_meningococica": "https://demas-dados-abertos.s3.amazonaws.com/csv/ripsa015mb.csv.zip",
     "ans_beneficiarios": "https://dadosabertos.ans.gov.br/FTP/PDA/informacoes_consolidadas_de_beneficiarios-024/202609/pda-024-icb-SP-2026_09.zip",
-    "ibge_setores_2022": "https://ftp.ibge.gov.br/Censos/Censo_Demografico_2022/Agregados_por_Setores_Censitarios/malha_com_atributos/setores/gpkg/UF/SP/SP_setores_CD2022.gpkg"
+    "ibge_setores_2022": "https://ftp.ibge.gov.br/Censos/Censo_Demografico_2022/Agregados_por_Setores_Censitarios/malha_com_atributos/setores/gpkg/UF/SP/SP_setores_CD2022.gpkg",
+    "ibge_piramide_etaria_2022": "https://servicodados.ibge.gov.br/api/v3/agregados/9514"
   },
   "enriched_at_utc": "2026-11-29T19:21:27.728131+00:00",
   "siconfi_municipios_cobertos": 599,
@@ -106,5 +107,20 @@
     "spearman_pvalue": 0.0,
     "benchmark_ubs_por_10k": 0.8333,
     "elapsed_s": 2.1
+  },
+  "ibge_piramide_etaria": {
+    "updated_at_utc": "2026-12-06T22:59:04.936593+00:00",
+    "tabela_ibge": "9514",
+    "municipios_cobertos": 645,
+    "faixas_quinquenais": 21,
+    "pni_referencia_taxas_etarias": "2026-10",
+    "sp_pop_0_4_2022": 2467570,
+    "sp_pct_0_4": 5.56,
+    "sp_pop_60_mais_2022": 7650568,
+    "sp_pct_60_mais": 17.23,
+    "sp_indice_envelhecimento": 95.9,
+    "mediana_doses_0_4_por_1000": 421.85,
+    "mediana_doses_60_mais_por_1000": 14.55,
+    "elapsed_s": 4.3
   }
 }

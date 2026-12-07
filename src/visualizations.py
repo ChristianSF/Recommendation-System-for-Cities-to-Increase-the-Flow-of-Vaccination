@@ -1851,3 +1851,168 @@ def create_ubs_city_benchmark_chart(
     )
     return fig
 
+
+
+def create_age_pyramid_chart(
+    city_pyr_df: pd.DataFrame,
+    city_name: str,
+    state_pyr_df: pd.DataFrame | None = None,
+) -> go.Figure:
+    """Pirâmide etária (IBGE Censo 2022) espelhada (Homens × Mulheres) em % da população, com contorno do Estado SP."""
+    if city_pyr_df.empty:
+        return go.Figure()
+
+    df = city_pyr_df.sort_values("ordem_faixa").copy()
+    tot_city = max(float(df["total"].sum()), 1.0)
+    df["pct_h"] = df["homens"] / tot_city * 100.0
+    df["pct_m"] = df["mulheres"] / tot_city * 100.0
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            y=df["faixa_etaria"],
+            x=-df["pct_h"],
+            orientation="h",
+            name="Homens",
+            marker_color="#0284C7",
+            opacity=0.88,
+            customdata=np.column_stack([df["homens"], df["pct_h"]]),
+            hovertemplate="<b>%{y} — Homens</b><br>Habitantes: %{customdata[0]:,.0f}<br>Participação: %{customdata[1]:.2f}%<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            y=df["faixa_etaria"],
+            x=df["pct_m"],
+            orientation="h",
+            name="Mulheres",
+            marker_color="#E11D48",
+            opacity=0.88,
+            customdata=np.column_stack([df["mulheres"], df["pct_m"]]),
+            hovertemplate="<b>%{y} — Mulheres</b><br>Habitantes: %{customdata[0]:,.0f}<br>Participação: %{customdata[1]:.2f}%<extra></extra>",
+        )
+    )
+
+    max_pct = max(float(df["pct_h"].max()), float(df["pct_m"].max()), 1.0)
+
+    if state_pyr_df is not None and not state_pyr_df.empty:
+        sp = state_pyr_df.groupby(["ordem_faixa", "faixa_etaria"], as_index=False)[["homens", "mulheres", "total"]].sum()
+        sp = sp.sort_values("ordem_faixa")
+        tot_sp = max(float(sp["total"].sum()), 1.0)
+        sp_pct_h = sp["homens"] / tot_sp * 100.0
+        sp_pct_m = sp["mulheres"] / tot_sp * 100.0
+        max_pct = max(max_pct, float(sp_pct_h.max()), float(sp_pct_m.max()))
+        fig.add_trace(
+            go.Scatter(
+                y=sp["faixa_etaria"],
+                x=-sp_pct_h,
+                mode="lines",
+                name="Perfil SP (Homens)",
+                line=dict(color="#0F172A", width=1.6, dash="dot"),
+                hovertemplate="<b>Estado SP — Homens (%{y})</b>: %{customdata:.2f}%<extra></extra>",
+                customdata=sp_pct_h,
+            )
+        )
+        fig.add_trace(
+            go.Scatter(
+                y=sp["faixa_etaria"],
+                x=sp_pct_m,
+                mode="lines",
+                name="Perfil SP (Mulheres)",
+                line=dict(color="#334155", width=1.6, dash="dot"),
+                showlegend=False,
+                hovertemplate="<b>Estado SP — Mulheres (%{y})</b>: %{customdata:.2f}%<extra></extra>",
+                customdata=sp_pct_m,
+            )
+        )
+
+    limit = round(max_pct * 1.18, 1)
+    step = 1.0 if limit <= 5 else (2.0 if limit <= 10 else 3.0)
+    pos_ticks = np.arange(0, limit + step * 0.5, step)
+    tick_vals = sorted(set([-v for v in pos_ticks if v > 0] + [v for v in pos_ticks]))
+    tick_text = [f"{abs(v):.0f}%" for v in tick_vals]
+
+    fig.update_layout(
+        title=f"Pirâmide Etária — {city_name} vs. Estado de SP (IBGE Censo 2022)",
+        barmode="overlay",
+        bargap=0.08,
+        xaxis=dict(
+            title="% da população total (← Homens | Mulheres →)",
+            range=[-limit, limit],
+            tickvals=tick_vals,
+            ticktext=tick_text,
+            zeroline=True,
+            zerolinecolor="#475569",
+            zerolinewidth=1.4,
+        ),
+        yaxis=dict(title="Faixa etária", categoryorder="array", categoryarray=df["faixa_etaria"].tolist()),
+        template="plotly_white",
+        height=520,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(t=65, b=45, l=95, r=25),
+    )
+    return fig
+
+
+def create_age_vaccination_rate_chart(
+    city_row: pd.Series,
+    state_medians: dict[str, float | None],
+    city_name: str,
+) -> go.Figure:
+    """Compara o ritmo vacinal (doses / 1.000 hab. do público-alvo) nas 5 faixas etárias PNI vs. Mediana SP."""
+    bands = [
+        ("0–4 anos (Infantil)", "doses_0_4_por_1000_criancas", "pop_0_4_2026"),
+        ("5–11 anos (Crianças)", "doses_5_11_por_1000", "pop_5_11_2026"),
+        ("12–17 anos (Adolesc.)", "doses_12_17_por_1000", "pop_12_17_2026"),
+        ("18–59 anos (Adultos)", "doses_18_59_por_1000", "pop_18_59_2026"),
+        ("60+ anos (Idosos)", "doses_60_mais_por_1000_idosos", "pop_60_mais_2026"),
+    ]
+    labels, city_vals, sp_vals, pops = [], [], [], []
+    for lbl, rate_col, pop_col in bands:
+        c_val = _safe_float(city_row.get(rate_col), np.nan)
+        s_val = _safe_float(state_medians.get(rate_col), np.nan)
+        if np.isnan(c_val) and np.isnan(s_val):
+            continue
+        labels.append(lbl)
+        city_vals.append(0.0 if np.isnan(c_val) else c_val)
+        sp_vals.append(0.0 if np.isnan(s_val) else s_val)
+        pops.append(_safe_int(city_row.get(pop_col), 0))
+
+    if not labels:
+        return go.Figure()
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            name=city_name,
+            x=labels,
+            y=city_vals,
+            marker_color="#0F766E",
+            text=[f"{v:.1f}" for v in city_vals],
+            textposition="outside",
+            customdata=pops,
+            hovertemplate="<b>%{x}</b><br>" + _esc(city_name) + ": %{y:.1f} doses/1.000 hab. da faixa<br>Pop. alvo 2026: %{customdata:,}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Mediana SP (645 cidades)",
+            x=labels,
+            y=sp_vals,
+            marker_color="#94A3B8",
+            text=[f"{v:.1f}" for v in sp_vals],
+            textposition="outside",
+            hovertemplate="<b>%{x}</b><br>Mediana SP: %{y:.1f} doses/1.000 hab. da faixa<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"Ritmo Vacinal por Público-Alvo — {city_name} vs. Mediana SP (PNI × IBGE)",
+        barmode="group",
+        xaxis_title="Faixa etária (recorte exato PNI × Censo IBGE 2022)",
+        yaxis_title="Doses / 1.000 habitantes da faixa etária",
+        template="plotly_white",
+        height=430,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(t=65, b=45, l=45, r=20),
+    )
+    return fig
