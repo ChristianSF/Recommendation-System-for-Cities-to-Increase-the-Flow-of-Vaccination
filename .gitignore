@@ -24,3 +24,6 @@ mapas/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Material comercial (frente de vendas) — não versionar
+comercial/
