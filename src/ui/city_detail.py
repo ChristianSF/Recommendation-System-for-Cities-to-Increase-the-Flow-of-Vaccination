@@ -692,7 +692,7 @@ def render_city_detail_page(
         if not pni_history_exists():
             st.info(
                 "Nenhuma partição histórica (ano/mês) encontrada ainda. "
-                "Execute `python scripts/build_pni_history.py` para gerar o histórico particionado 2020–2026."
+                "Execute `python scripts/etl/build_pni_history.py` para gerar o histórico particionado 2020–2026."
             )
         else:
             hist_mun_all = load_pni_hist_municipios()
@@ -804,7 +804,7 @@ def render_city_detail_page(
         if not ibge_pyramid_exists() or "pop_0_4_2026" not in municipios_df.columns:
             st.info(
                 "Os dados de pirâmide etária (IBGE Tabela 9514) ainda não foram gerados. "
-                "Execute `python scripts/enrich_ibge_age.py`."
+                "Execute `python scripts/etl/enrich_ibge_age.py`."
             )
         else:
             st.caption(

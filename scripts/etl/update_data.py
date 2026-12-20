@@ -13,8 +13,8 @@ Fontes oficiais utilizadas:
    - vacinacao_<mes>_<ano>_csv.zip (Doses aplicadas de rotina/campanha do PNI agregadas por município de SP)
 
 Uso:
-    python scripts/update_data.py
-    python scripts/update_data.py --pni-period out_2026
+    python scripts/etl/update_data.py
+    python scripts/etl/update_data.py --pni-period out_2026
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ import pandas as pd
 import requests
 
 # Garante import do pacote src quando executado como script
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
@@ -631,7 +631,7 @@ def main() -> None:
     unified_df = build_unified_dataset(ibge_df, ubs_df, pni_mun_df, pni_stats)
     print_summary(unified_df, pni_vac_df)
 
-    from scripts.enrich_data import enrich_municipios
+    from scripts.etl.enrich_data import enrich_municipios
 
     enrich_municipios(force_siconfi=args.force_download, pni_period=args.pni_period)
     print(f"\nETL completo concluído com sucesso em {time.time() - t_start:.1f}s!")

@@ -13,7 +13,7 @@ DATA_DIR = BASE_DIR / "data"
 DATA_PROCESSED_DIR = DATA_DIR / "processed"
 DATA_RAW_DIR = DATA_DIR / "raw"
 
-# Arquivos processados (gerados por scripts/update_data.py)
+# Arquivos processados (gerados por scripts/etl/update_data.py)
 MUNICIPIOS_FILE = DATA_PROCESSED_DIR / "sp_municipios_indicadores.csv"
 UBS_FILE = DATA_PROCESSED_DIR / "sp_ubs_cnes.csv"
 PNI_VACCINES_FILE = DATA_PROCESSED_DIR / "sp_pni_vacinas.csv"

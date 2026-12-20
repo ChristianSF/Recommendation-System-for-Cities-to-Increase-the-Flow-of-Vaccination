@@ -649,7 +649,7 @@ def render_ubs_search_page(
         if not pni_history_exists():
             st.info(
                 "Nenhuma partição histórica (ano/mês) encontrada. "
-                "Execute `python scripts/build_pni_history.py` para gerar a série histórica 2020–2026."
+                "Execute `python scripts/etl/build_pni_history.py` para gerar a série histórica 2020–2026."
             )
         else:
             hist_ubs_all = load_pni_hist_ubs()

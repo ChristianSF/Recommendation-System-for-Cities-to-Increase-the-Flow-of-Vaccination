@@ -4,7 +4,7 @@ Usa exatamente o mesmo motor geoespacial do app (``src/geo_analysis.analyze_city
 em SIRGAS 2000 / UTM 23S (EPSG:31983), com as UBS SUS da Capital já refinadas pelo GeoSampa.
 
 Uso:
-    python scripts/make_readme_figures.py
+    python scripts/paper/make_readme_figures.py
 Saída:
     docs/img/sp_capital_fecho_convexo_voronoi.png
 """
@@ -15,7 +15,7 @@ import logging
 import sys
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+ROOT_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT_DIR))
 
 import streamlit  # noqa: E402,F401  (cria os loggers antes de silenciá-los)
@@ -130,7 +130,7 @@ def main() -> None:
         0.5,
         -0.01,
         "Fontes: malha municipal IBGE, distritos GeoSampa e UBS SUS do CNES com coordenadas refinadas pelo GeoSampa. "
-        "Gerado por scripts/make_readme_figures.py.",
+        "Gerado por scripts/paper/make_readme_figures.py.",
         ha="center",
         fontsize=8,
         color="#475569",

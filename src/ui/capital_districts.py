@@ -164,7 +164,7 @@ def render_capital_districts_page(
     if not capital_data_exists():
         st.error(
             "Os dados dos 96 distritos da Capital ainda não foram gerados. "
-            "Execute `python scripts/build_capital_districts.py` no terminal."
+            "Execute `python scripts/capital/build_capital_districts.py` no terminal."
         )
         return
 
@@ -385,7 +385,7 @@ def render_capital_districts_page(
             if capital_demand_exists():
                 render_mclp_tab()
             else:
-                st.info("Execute `python scripts/build_capital_location_allocation.py` para gerar a base de demanda por setor censitário.")
+                st.info("Execute `python scripts/capital/build_capital_location_allocation.py` para gerar a base de demanda por setor censitário.")
 
         with tab_vor_pop:
             vor_gdf = load_capital_voronoi_geo()

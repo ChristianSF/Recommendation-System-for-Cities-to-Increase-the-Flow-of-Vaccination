@@ -7,9 +7,9 @@ Para uma amostra estratificada de municípios (por porte populacional), o script
 4. salva planos, alegações e um resumo agregado em ``data/processed/llm_eval/``.
 
 Uso:
-    python scripts/evaluate_llm_faithfulness.py --n 40 --model gemini-2.5-flash
-    python scripts/evaluate_llm_faithfulness.py --cidades "Guarulhos" "Serra Azul"
-    python scripts/evaluate_llm_faithfulness.py --reauditar   # reaudita planos já salvos, sem chamar a API
+    python scripts/paper/evaluate_llm_faithfulness.py --n 40 --model gemini-2.5-flash
+    python scripts/paper/evaluate_llm_faithfulness.py --cidades "Guarulhos" "Serra Azul"
+    python scripts/paper/evaluate_llm_faithfulness.py --reauditar   # reaudita planos já salvos, sem chamar a API
 
 Requer GEMINI_API_KEY no ambiente ou no .env (exceto com --reauditar).
 """
@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+ROOT_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT_DIR))
 
 import pandas as pd  # noqa: E402

@@ -9,10 +9,10 @@ Etapas:
    - turno estendido em UBS existentes (p = 10; raio 1,5 km).
 
 Uso:
-    python scripts/build_capital_location_allocation.py
-    python scripts/build_capital_location_allocation.py --raio 1500 --p 5 10 20 --metodo exato
+    python scripts/capital/build_capital_location_allocation.py
+    python scripts/capital/build_capital_location_allocation.py --raio 1500 --p 5 10 20 --metodo exato
 
-Requer ``data/raw/SP_setores_CD2022.gpkg`` (baixado por ``scripts/build_capital_census_e2sfca.py``).
+Requer ``data/raw/SP_setores_CD2022.gpkg`` (baixado por ``scripts/capital/build_capital_census_e2sfca.py``).
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import logging
 import sys
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+ROOT_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT_DIR))
 
 import streamlit  # noqa: E402,F401  (cria os loggers antes de silenciá-los)
