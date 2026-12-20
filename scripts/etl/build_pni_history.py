@@ -18,11 +18,11 @@ Dimensões preservadas (11 dimensões estratégicas):
 
 Uso:
     # Padrão: trimestral (Jan, Abr, Jul, Out) de 2020 a 2026 (28 meses) com retomada automática
-    python scripts/build_pni_history.py
+    python scripts/etl/build_pni_history.py
 
     # Rodar apenas um recorte ou todos os meses posteriormente (pula partições já prontas)
-    python scripts/build_pni_history.py --years 2020-2026 --months 1,4,7,10
-    python scripts/build_pni_history.py --preset all
+    python scripts/etl/build_pni_history.py --years 2020-2026 --months 1,4,7,10
+    python scripts/etl/build_pni_history.py --preset all
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 

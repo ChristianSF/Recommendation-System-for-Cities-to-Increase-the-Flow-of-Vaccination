@@ -94,7 +94,7 @@ def main() -> None:
     if not processed_data_exists():
         st.error(
             "Os dados processados ainda não foram gerados. "
-            "Execute `python scripts/update_data.py` no terminal para baixar os dados oficiais."
+            "Execute `python scripts/etl/update_data.py` no terminal para baixar os dados oficiais."
         )
         st.stop()
 

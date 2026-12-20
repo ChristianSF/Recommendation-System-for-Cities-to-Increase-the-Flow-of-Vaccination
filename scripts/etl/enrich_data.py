@@ -21,7 +21,7 @@ Adiciona a `data/processed/sp_municipios_indicadores.csv`:
    - Enriquece `data/processed/sp_ubs_cnes.csv` com `doses_aplicadas_mes` e `top_vacinas_resumo`
 
 Uso:
-    python scripts/enrich_data.py
+    python scripts/etl/enrich_data.py
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
@@ -496,7 +496,7 @@ def build_pni_per_ubs(pni_period: str = "out_2026") -> dict:
 def enrich_municipios(force_siconfi: bool = False, pni_period: str = "out_2026") -> pd.DataFrame:
     """Enriquece sp_municipios_indicadores.csv e sp_ubs_cnes.csv com todos os novos indicadores."""
     if not MUNICIPIOS_FILE.exists():
-        raise FileNotFoundError(f"{MUNICIPIOS_FILE} não encontrado. Execute scripts/update_data.py primeiro.")
+        raise FileNotFoundError(f"{MUNICIPIOS_FILE} não encontrado. Execute scripts/etl/update_data.py primeiro.")
 
     df = pd.read_csv(MUNICIPIOS_FILE, encoding="utf-8")
 

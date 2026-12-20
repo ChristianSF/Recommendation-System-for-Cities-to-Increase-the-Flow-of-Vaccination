@@ -41,7 +41,7 @@ Aplicação interativa em **Streamlit** que combina **geoprocessamento métrico 
 - **(A) Fecho Convexo (Convex Hull)**: o menor polígono convexo que envolve todas as UBS, recortado ao limite municipal. A área do município fora dele indica regiões **sem nenhuma UBS no entorno**. Na Capital, as 492 UBS SUS cobrem 81,8% dos 1.524 km², e a maior parte da área descoberta fica no extremo sul (Parelheiros e Marsilac) e no extremo norte.
 - **(B) Diagrama de Voronoi**: divide o território em células, uma por UBS, com todos os pontos mais próximos daquela unidade do que de qualquer outra. A célula representa a **área de influência** do posto. Células grandes (vermelho escuro) indicam **vazios assistenciais**, onde o morador fica longe da UBS mais próxima; células pequenas (amarelo) indicam rede densa. A média é de 3,1 km² por célula, mas a maior chega a 81 km².
 
-Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis.py)), em coordenadas métricas SIRGAS 2000 / UTM 23S (EPSG:31983), para que áreas e distâncias saiam em km² e km reais. Para regenerar a figura: `python scripts/make_readme_figures.py`.
+Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis.py)), em coordenadas métricas SIRGAS 2000 / UTM 23S (EPSG:31983), para que áreas e distâncias saiam em km² e km reais. Para regenerar a figura: `python scripts/paper/make_readme_figures.py`.
 
 ---
 
@@ -65,17 +65,21 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 ```text
 .
 ├── app.py                        # Ponto de entrada Streamlit: configuração, barra lateral e roteamento das 5 páginas
+├── ROADMAP.md                    # Frentes do projeto, estado de cada uma e próximos passos
 ├── scripts/
-│   ├── update_data.py               # ETL principal: IBGE + Malha GeoJSON + CNES + PNI (streaming)
-│   ├── enrich_data.py               # Enriquecimento: IDHM + Alfabetização + SICONFI + 15 Doenças + Vacinas por UBS
-│   ├── enrich_ans.py                # Saúde Suplementar (ANS) e População Exclusivamente SUS-Dependente
-│   ├── enrich_ibge_age.py           # Pirâmide Etária IBGE Censo 2022 (Tabela 9514) e ritmo vacinal por faixa etária
-│   ├── build_pni_history.py         # ETL histórico particionado do PNI (2020–2026, 28 trimestres em Parquet)
-│   ├── build_capital_districts.py   # 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
-│   ├── build_capital_census_e2sfca.py # Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (Luo & Qi 2009)
-│   ├── evaluate_llm_faithfulness.py # Avaliação em lote da fidelidade do Gemini (amostra estratificada por porte)
-│   ├── build_capital_location_allocation.py # Demanda por setor censitário + cenários MCLP da Capital
-│   └── make_readme_figures.py       # Gera a figura do README (Fecho Convexo + Voronoi na Capital SP)
+│   ├── etl/                         # Pipeline de dados que alimenta o app
+│   │   ├── update_data.py           # ETL principal: IBGE + Malha GeoJSON + CNES + PNI (streaming)
+│   │   ├── enrich_data.py           # Enriquecimento: IDHM + Alfabetização + SICONFI + 15 Doenças + Vacinas por UBS
+│   │   ├── enrich_ans.py            # Saúde Suplementar (ANS) e População Exclusivamente SUS-Dependente
+│   │   ├── enrich_ibge_age.py       # Pirâmide Etária IBGE Censo 2022 (Tabela 9514) e ritmo vacinal por faixa etária
+│   │   └── build_pni_history.py     # ETL histórico particionado do PNI (2020–2026, 28 trimestres em Parquet)
+│   ├── capital/                     # Análises intra-municipais da Capital SP
+│   │   ├── build_capital_districts.py          # 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
+│   │   ├── build_capital_census_e2sfca.py      # Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (Luo & Qi 2009)
+│   │   └── build_capital_location_allocation.py # Demanda por setor censitário + cenários MCLP da Capital
+│   └── paper/                       # Experimentos e figuras do artigo
+│       ├── evaluate_llm_faithfulness.py # Avaliação em lote da fidelidade do Gemini (amostra estratificada por porte)
+│       └── make_readme_figures.py   # Gera a figura do README (Fecho Convexo + Voronoi na Capital SP)
 ├── src/
 │   ├── config.py                    # Caminhos, CRS métrico (EPSG:31983), benchmarks MS e config Gemini
 │   ├── data_loader.py               # Loaders com cache (@st.cache_data)
@@ -102,8 +106,10 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 ├── notebooks/
 │   └── VacinaSP_AI_visualizacao.ipynb # Visualização completa das análises (pronto para o Colab)
 ├── docs/
-│   ├── referencias.md            # Referências bibliográficas comentadas por módulo
-│   ├── referencias.bib           # Mesmas referências em BibTeX (LaTeX/Overleaf)
+│   ├── paper/                    # Material do artigo
+│   │   ├── referencias.md        # Referências bibliográficas comentadas por módulo
+│   │   ├── referencias.bib       # Mesmas referências em BibTeX (LaTeX/Overleaf)
+│   │   └── melhorias_literatura.md # Melhorias sugeridas pela literatura, priorizadas
 │   └── img/                      # Figuras do README
 ├── data/
 │   └── processed/                # Bases limpas e unificadas geradas pelo ETL
@@ -137,24 +143,24 @@ Você também pode informar a chave diretamente pela barra lateral da aplicaçã
 ### 3. Atualizar os dados oficiais (opcional — os dados processados já acompanham o repositório)
 ```bash
 # Pipeline completo estadual (IBGE + CNES + PNI + SICONFI + 15 Doenças + Vacinas por UBS)
-python scripts/update_data.py
+python scripts/etl/update_data.py
 
 # Apenas re-executar o enriquecimento socioeconômico, fiscal, epidemiológico e por UBS
-python scripts/enrich_data.py
+python scripts/etl/enrich_data.py
 
 # Atualizar o recorte intra-municipal dos 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
-python scripts/build_capital_districts.py
+python scripts/capital/build_capital_districts.py
 
 # Enriquecer população exclusivamente SUS-dependente via Dados Abertos ANS (645 municípios)
-python scripts/enrich_ans.py
+python scripts/etl/enrich_ans.py
 
 # Calcular Voronoi Populacional + E2SFCA sobre Setores Censitários IBGE 2022 (Capital ou qualquer código IBGE)
-python scripts/build_capital_census_e2sfca.py
+python scripts/capital/build_capital_census_e2sfca.py
 # Exemplo para outro município de SP (ex.: Guarulhos 3518800):
-python scripts/build_capital_census_e2sfca.py --municipio 3518800
+python scripts/capital/build_capital_census_e2sfca.py --municipio 3518800
 
 # Histórico particionado do PNI (2020–2026 trimestral em Parquet)
-python scripts/build_pni_history.py
+python scripts/etl/build_pni_history.py
 ```
 
 ### 4. Iniciar o dashboard Streamlit
@@ -216,7 +222,7 @@ O diagnóstico (Voronoi, E2SFCA, IPV) mostra **onde faltam** postos; a otimizaç
 
 No app, a aba **"📍 Onde Abrir Novas Salas (MCLP)"** da página da Capital permite escolher o cenário, **p**, o raio e o método, e mostra o mapa, a curva de cobertura e a tabela de locais. Para gerar a base de demanda e os cenários padrão (requer o GPKG de setores do IBGE em `data/raw/`):
 ```bash
-python scripts/build_capital_location_allocation.py
+python scripts/capital/build_capital_location_allocation.py
 ```
 
 ---
@@ -235,15 +241,15 @@ Todo plano gerado pelo Gemini passa por uma auditoria automática ([`src/llm_fai
 
 Para avaliar o modelo em lote (amostra estratificada por porte populacional), salvando planos, alegações e resumo em `data/processed/llm_eval/<modelo>/`:
 ```bash
-python scripts/evaluate_llm_faithfulness.py --n 40 --model gemini-2.5-flash
-python scripts/evaluate_llm_faithfulness.py --reauditar --model gemini-2.5-flash   # reaudita sem chamar a API
+python scripts/paper/evaluate_llm_faithfulness.py --n 40 --model gemini-2.5-flash
+python scripts/paper/evaluate_llm_faithfulness.py --reauditar --model gemini-2.5-flash   # reaudita sem chamar a API
 ```
 
 ---
 
 ## Análise Intra-Municipal da Capital (96 Distritos de São Paulo)
 
-No nível **municipal agregado**, a **Capital de São Paulo** (~11,9 milhões de habitantes e 493 UBS SUS) esconde enormes desigualdades internas entre zonas e bairros. Por isso, o projeto inclui uma página dedicada (**🏙️ Capital SP — 96 Distritos**) gerada por [`scripts/build_capital_districts.py`](scripts/build_capital_districts.py):
+No nível **municipal agregado**, a **Capital de São Paulo** (~11,9 milhões de habitantes e 493 UBS SUS) esconde enormes desigualdades internas entre zonas e bairros. Por isso, o projeto inclui uma página dedicada (**🏙️ Capital SP — 96 Distritos**) gerada por [`scripts/capital/build_capital_districts.py`](scripts/capital/build_capital_districts.py):
 
 1. **Polígonos e População Oficial por Distrito**:
    - Cruza os **96 Distritos Administrativos** e **32 Subprefeituras** (malha oficial do **GeoSampa**) com a população residente do **Censo IBGE 2022 (`Tabela 9923 — N10`)**, escalada proporcionalmente para a estimativa IBGE 2026.
@@ -253,5 +259,5 @@ No nível **municipal agregado**, a **Capital de São Paulo** (~11,9 milhões de
    - Calcula **habitantes/UBS**, **doses aplicadas/mês (PNI)**, **doses/UBS ativa**, **mix de vacinas por distrito** e um **Score de Prioridade de Investimento Distrital** para identificar distritos sem nenhuma UBS SUS (República, Liberdade e Consolação) e bolsões sobrecarregados (Pinheiros, Santana, Jardim Paulista, Vila Mariana, Perus, Tatuapé, Campo Belo).
 4. **Rigor Geoespacial Avançado (Implementado — Nível Publicação)**:
    - **Autocorrelação Espacial Formal (`src/spatial_stats.py`)**: Moran's I Global e clusters locais **LISA** (Anselin, 1995) em SIRGAS 2000 com 999 permutações condicionais e controle **FDR (Benjamini-Hochberg)** nos 645 municípios de SP (conectando explicitamente a ilha de Ilhabela) e nos 96 distritos da Capital.
-   - **População Exclusivamente SUS-Dependente (`scripts/enrich_ans.py`)**: Integração dos microdados da **ANS (Set/2026)** filtrando exclusivamente planos médico-hospitalares (18,71 milhões de beneficiários; 40,5% de SP), reduzindo o número de municípios acima de 12.000 hab./UBS de **34 (bruto) para 3 (real SUS-dependente: Carapicuíba, Itaquaquecetuba e Taboão da Serra)**.
+   - **População Exclusivamente SUS-Dependente (`scripts/etl/enrich_ans.py`)**: Integração dos microdados da **ANS (Set/2026)** filtrando exclusivamente planos médico-hospitalares (18,71 milhões de beneficiários; 40,5% de SP), reduzindo o número de municípios acima de 12.000 hab./UBS de **34 (bruto) para 3 (real SUS-dependente: Carapicuíba, Itaquaquecetuba e Taboão da Serra)**.
    - **Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (`src/census_e2sfca.py`)**: Cruza os **27.301 setores censitários** da Capital com as **492 UBS SUS** em raio flutuante de 3 km (`[1,00; 0,68; 0,22]` — Luo & Qi, 2009), comprovando o **efeito MAUP** (`ρ = -0,768` entre `hab/UBS` distrital e E2SFCA) e identificando células de Voronoi reais com até **120,8 mil moradores** (ex.: UBS Nossa Senhora do Brasil).
