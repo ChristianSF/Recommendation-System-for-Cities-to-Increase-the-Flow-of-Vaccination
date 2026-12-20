@@ -65,17 +65,21 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 ```text
 .
 ├── app.py                        # Ponto de entrada Streamlit: configuração, barra lateral e roteamento das 5 páginas
+├── ROADMAP.md                    # Frentes do projeto, estado de cada uma e próximos passos
 ├── scripts/
-│   ├── update_data.py               # ETL principal: IBGE + Malha GeoJSON + CNES + PNI (streaming)
-│   ├── enrich_data.py               # Enriquecimento: IDHM + Alfabetização + SICONFI + 15 Doenças + Vacinas por UBS
-│   ├── enrich_ans.py                # Saúde Suplementar (ANS) e População Exclusivamente SUS-Dependente
-│   ├── enrich_ibge_age.py           # Pirâmide Etária IBGE Censo 2022 (Tabela 9514) e ritmo vacinal por faixa etária
-│   ├── build_pni_history.py         # ETL histórico particionado do PNI (2020–2026, 28 trimestres em Parquet)
-│   ├── build_capital_districts.py   # 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
-│   ├── build_capital_census_e2sfca.py # Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (Luo & Qi 2009)
-│   ├── evaluate_llm_faithfulness.py # Avaliação em lote da fidelidade do Gemini (amostra estratificada por porte)
-│   ├── build_capital_location_allocation.py # Demanda por setor censitário + cenários MCLP da Capital
-│   └── make_readme_figures.py       # Gera a figura do README (Fecho Convexo + Voronoi na Capital SP)
+│   ├── etl/                         # Pipeline de dados que alimenta o app
+│   │   ├── update_data.py           # ETL principal: IBGE + Malha GeoJSON + CNES + PNI (streaming)
+│   │   ├── enrich_data.py           # Enriquecimento: IDHM + Alfabetização + SICONFI + 15 Doenças + Vacinas por UBS
+│   │   ├── enrich_ans.py            # Saúde Suplementar (ANS) e População Exclusivamente SUS-Dependente
+│   │   ├── enrich_ibge_age.py       # Pirâmide Etária IBGE Censo 2022 (Tabela 9514) e ritmo vacinal por faixa etária
+│   │   └── build_pni_history.py     # ETL histórico particionado do PNI (2020–2026, 28 trimestres em Parquet)
+│   ├── capital/                     # Análises intra-municipais da Capital SP
+│   │   ├── build_capital_districts.py          # 96 Distritos da Capital SP (IBGE 9923 + GeoSampa WFS)
+│   │   ├── build_capital_census_e2sfca.py      # Setores Censitários IBGE 2022 + Voronoi Populacional + E2SFCA (Luo & Qi 2009)
+│   │   └── build_capital_location_allocation.py # Demanda por setor censitário + cenários MCLP da Capital
+│   └── paper/                       # Experimentos e figuras do artigo
+│       ├── evaluate_llm_faithfulness.py # Avaliação em lote da fidelidade do Gemini (amostra estratificada por porte)
+│       └── make_readme_figures.py   # Gera a figura do README (Fecho Convexo + Voronoi na Capital SP)
 ├── src/
 │   ├── config.py                    # Caminhos, CRS métrico (EPSG:31983), benchmarks MS e config Gemini
 │   ├── data_loader.py               # Loaders com cache (@st.cache_data)
@@ -102,8 +106,10 @@ Os cálculos usam o mesmo motor do app ([`src/geo_analysis.py`](src/geo_analysis
 ├── notebooks/
 │   └── VacinaSP_AI_visualizacao.ipynb # Visualização completa das análises (pronto para o Colab)
 ├── docs/
-│   ├── referencias.md            # Referências bibliográficas comentadas por módulo
-│   ├── referencias.bib           # Mesmas referências em BibTeX (LaTeX/Overleaf)
+│   ├── paper/                    # Material do artigo
+│   │   ├── referencias.md        # Referências bibliográficas comentadas por módulo
+│   │   ├── referencias.bib       # Mesmas referências em BibTeX (LaTeX/Overleaf)
+│   │   └── melhorias_literatura.md # Melhorias sugeridas pela literatura, priorizadas
 │   └── img/                      # Figuras do README
 ├── data/
 │   └── processed/                # Bases limpas e unificadas geradas pelo ETL
